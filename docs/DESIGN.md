@@ -13,11 +13,11 @@ Program Files roots, and queries `tasklist.exe` for `dota2.exe`. Linux checks
   POSTs from the game client and serves the overlays as OBS browser sources,
   plus a `/control` page for the operator.
 
-Cargo embeds the local CSS, JavaScript, TOML and JSON. There is no separate
+Cargo embeds CSS, JavaScript, fonts, theme illustrations, TOML and JSON. There is no separate
 frontend build. Maud renders the initial page. Each live view subscribes to
 `/dota/draft/events` via EventSource. The server renders on connection,
 accepted GSI posts, operator edits, completed player lookups and one-second
-ticks for stale feeds. A shared `OnceLock` holds the parsed draft and
+ticks for countdowns and stale feeds. A shared `OnceLock` holds the parsed draft and
 player assignments until the data changes. Each stream
 drops consecutive identical fragments. `static/overlay.js` compares children
 by position and updates changed nodes and attributes so existing hero art
@@ -105,7 +105,19 @@ Yandex, mid-draft) with a test `auth` token added. It powers the tests and the
 
 ### Overlays
 
-Each view (`overlay::View`) renders the same data: `Bar` is the lower third,
+The program source follows `broadcast::Show` in memory. Fixed sources follow
+their own scene. Both use the same render path for initial HTML and subsequent
+events. Language and theme query parameters override the operator's settings
+and carry over to the event stream. Game only sends an empty transparent
+wrapper. Demo pages use a sample frame without opening a stream.
+
+Series and lineup edits affect presentation without modifying recorded GSI.
+Spotlights show up to three most-played heroes with win rates from five
+games onward. Manual names can reuse a matching player's history on that
+side. The victory scene uses the operator selection or an explicit
+`map.win_team` of `radiant` or `dire`. A score lead alone never picks a winner.
+
+Each draft view (`overlay::View`) renders the same data: `Bar` is the lower third,
 `Full` the 1920×1080 scene (`static/draft-full.css`). The scene uses Valve's
 animated hero renders (WebM with alpha, ~3–5 MB each, square 1440 px) and
 uses PNG renders with `?still=1`. Names typed on `/control`
@@ -175,7 +187,7 @@ before replacing existing files.
 Dota 2, roughly in order:
 1. Check the casting config against a live client; calibrate camera spots.
 2. Capture the end of a draft to check hero assignment timing.
-3. Scoreboard / top bar (kills, net worth lead, clock) from the same feed.
+3. In-game top bar (kills, net worth lead, clock) from the same feed.
 4. Player cams overlay: the hero and items of the selected player.
 5. Roshan/Aegis and buyback timers.
 

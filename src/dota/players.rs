@@ -63,10 +63,20 @@ pub fn parse_roster(payload: &Value) -> Option<Roster> {
             .filter_map(|k| {
                 let p = &players[k];
                 // Strings in practice; numbers accepted in case that changes.
-                let account_id = match p.get("accountid")? {
-                    Value::String(s) => s.parse().ok()?,
-                    v => v.as_u64()?,
-                };
+                // Anonymous LAN players can still appear in the lineup.
+                let account_id = match p.get("accountid") {
+                    Some(Value::String(s)) => s.parse().ok(),
+                    Some(v) => v.as_u64(),
+                    None => None,
+                }
+                .unwrap_or_default();
+                if account_id == 0
+                    && p.get("name")
+                        .and_then(Value::as_str)
+                        .is_none_or(str::is_empty)
+                {
+                    return None;
+                }
                 let hero = payload
                     .pointer(&format!("/hero/{t}/{k}/id"))
                     .and_then(Value::as_u64)

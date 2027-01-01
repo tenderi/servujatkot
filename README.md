@@ -1,9 +1,12 @@
 # servujatkot
 
-Servujatkot combines a Dota 2 observer config and two OBS draft overlays in
-one binary. **F11** loads the casting setup and **F9** loads the play config.
+Servujatkot combines a Dota 2 observer config, eight OBS scenes and a live
+control page in one binary. **F11** loads the casting setup and **F9** loads the play config.
 Dota's Game State Integration (GSI) feeds a transparent picks and bans bar
-and a fullscreen scene with animated heroes.
+and a fullscreen scene with animated heroes. Choose Classic or Nordic Beer
+and switch the controls and graphics between English and Finnish.
+
+[Suomenkielinen pikaohje LAN-lähetykseen](docs/LAN-FI.md)
 
 Linux and Windows builds discover Steam libraries and check whether Dota
 is running. The Windows workflow runs tests, but a live Windows cast still
@@ -68,32 +71,57 @@ Start Dota. **F11** loads the casting setup and **F9** loads your [play config](
 MOUSE4 toggles assisted camera. SHIFT toggles it on press and release.
 Hold SPACE to follow the selected hero with assisted camera off.
 
-### 5. Run the draft overlay
+### 5. Run the broadcast
 
 ```sh
-servujatkot serve
+servujatkot serve                               # Classic, English
+servujatkot serve --theme nordic-beer --lang fi  # alternative for Finnish LANs
 ```
 
-Leave it running while you cast.
+Run one of these commands and leave it running. You can also set
+`SERVUJATKOT_THEME` and `SERVUJATKOT_LANG` for future starts.
 
-1. Open http://127.0.0.1:3000/control in a browser. League matches fill in
-   team names, tags and the series score automatically. Type names there to
-   override them.
-2. In OBS, add a **Browser** source, 1920×1080, with one of these URLs:
-   - `http://127.0.0.1:3000/dota/draft`: a bar along the bottom. The page is
-     transparent, so put it above the game capture.
-   - `http://127.0.0.1:3000/dota/draft/full`: a fullscreen draft scene with
-     animated hero art. Add `?still=1` for still images if OBS stutters.
-3. Spectate a Captains Mode game in Dota: a live game in Watch, or a lobby slot
-   as broadcaster, or a replay. The control page should show packets arriving and
-   `Draft data: yes`, and the bar appears during the draft.
+1. Open [the control page](http://127.0.0.1:3000/control). Apply theme and
+   language changes here to update live sources. Save other edits first.
+2. In OBS, put a **Browser** source above the game capture at 1920×1080.
+   Use `http://127.0.0.1:3000/dota/program`. It opens on **Starting soon**.
+   Scene buttons go straight to air. **Game only** clears the graphics.
+3. Spectate a Captains Mode game in Watch, a broadcaster slot or a replay.
+   Check for incoming packets and **Draft data** on the control page.
+   Switch to **Full draft** or **Draft bar**.
+
+To switch in OBS instead, use each scene's **Source** link.
+
+| Fixed path | What appears |
+| --- | --- |
+| `/dota/starting` | Opening message and optional countdown |
+| `/dota/intro` | Both lineups and series format |
+| `/dota/draft/full` | Fullscreen draft with animated heroes |
+| `/dota/draft` | Transparent picks and bans bar |
+| `/dota/scoreboard` | Series score |
+| `/dota/spotlight` | Selected player, assigned hero and available public history |
+| `/dota/break` | Intermission with the same message and timer settings as the opener |
+| `/dota/victory` | Winner and score, or a pending result |
+
+Append `?still=1` for still hero renders. Pin either language or theme per
+source with `?lang=fi&theme=nordic-beer`. Omit a setting to follow the control page.
+
+**LAN matches.** League data fills in team names, tags and the series score
+when available. Enter team names, event, wins, format and up to five
+comma-separated player names per side as needed. Clear fields to follow
+the feed. Choose the player before pressing **Player spotlight**. If Dota
+doesn't report a winner, set one manually before taking **Victory** live.
+Check the score separately. Starting a countdown sets the deadline immediately.
+It stops at 00:00 until you change scenes or set the timer again. Use zero
+minutes to remove it.
 
 **Control during a cast.** Feed and player status refresh every five seconds
 without discarding edits. Open **Correct picks, bans and players** to override
 live slots. Choose heroes by name or enter their class. A blank field follows
 Dota, and `-` hides the slot or player. Save team names and corrections
 separately. **Reset match** clears the current feed, counters and overrides
-between games. New packets repopulate the display.
+including lineups, series and timer. It returns the program to **Starting soon**
+and keeps the language and theme. New packets repopulate the display.
 
 After 30 seconds without an accepted packet, the bar disappears and the
 fullscreen scene goes idle. Both resume on the next update.
@@ -107,9 +135,9 @@ page lists each player's lookup status. Players with no public data can turn on
 after that. Use `serve --player-days 365` to count only the last year, or
 `--no-player-stats` to turn lookups off.
 
-To line up the layout without a game, add `/demo` to either path
-(`/dota/draft/demo`, `/dota/draft/full/demo`); it shows a real mid-draft moment.
-The demos bundle player stats and read team names on reload. Manual slot
+Use **Preview** or append `/demo` to any scene path to rehearse without a game.
+Try the [Finnish fullscreen draft](http://127.0.0.1:3000/dota/draft/full/demo?theme=nordic-beer&lang=fi&still=1).
+These previews use sample data and read team names on reload. Manual slot
 corrections apply only to live views.
 
 **Optional offline art.** Run the following on the server while online.
@@ -122,7 +150,8 @@ servujatkot dota cache-heroes --video  # also fetch animations (hundreds of MB)
 Use `--hero earthshaker` to try one hero, or repeat the flag to select several.
 Reruns skip existing files unless you pass `--refresh`. Use `?still=1` offline
 if you downloaded only images. Missing files redirect to Valve's CDN. The
-fullscreen font uses Google Fonts with system fallbacks.
+lake, beer mascots and Barlow Condensed fonts are embedded in the binary.
+See the [font license](static/fonts/OFL.txt).
 
 Assets and OpenDota responses use `$XDG_CACHE_HOME/servujatkot` (default
 `~/.cache/servujatkot`) or `%LOCALAPPDATA%\servujatkot` on Windows.

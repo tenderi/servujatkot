@@ -3,6 +3,7 @@
 
 use maud::{DOCTYPE, Markup, html};
 
+use super::broadcast::{Lang, Talent};
 use super::gsi::{Draft, Side, TeamDraft};
 use super::heroes::Hero;
 use super::players::PickedBy;
@@ -18,6 +19,7 @@ const URGENT: i64 = 5;
 const MIN_GAMES_FOR_RATE: u32 = 5;
 
 pub struct TeamInfo {
+    pub players: Vec<Talent>,
     pub name: String,
     pub tag: String,
     pub wins: i64,
@@ -33,6 +35,7 @@ impl TeamInfo {
 
 /// Everything about the match that isn't the draft itself.
 pub struct MatchInfo {
+    pub winner: Option<Side>,
     pub radiant: TeamInfo,
     pub dire: TeamInfo,
     pub event: Option<String>,
@@ -41,7 +44,7 @@ pub struct MatchInfo {
 }
 
 impl MatchInfo {
-    fn team(&self, side: Side) -> &TeamInfo {
+    pub fn team(&self, side: Side) -> &TeamInfo {
         match side {
             Side::Radiant => &self.radiant,
             Side::Dire => &self.dire,
@@ -59,76 +62,60 @@ pub enum View {
 }
 
 impl View {
-    pub fn render(self, d: Option<&Draft>, m: &MatchInfo) -> Markup {
+    pub fn render(self, d: Option<&Draft>, m: &MatchInfo, l: Lang) -> Markup {
         match self {
-            View::Bar => bar(d, m),
-            View::Full { still } => full(d, m, still),
-        }
-    }
-
-    fn styles(self) -> &'static [&'static str] {
-        match self {
-            View::Bar => &["/static/overlay.css"],
-            View::Full { .. } => &[
-                "https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;700;800;900&display=swap",
-                "/static/overlay.css",
-                "/static/draft-full.css",
-            ],
+            View::Bar => bar(d, m, l),
+            View::Full { still } => full(d, m, still, l),
         }
     }
 }
 
-/// A full overlay page sized for a 1920x1080 browser source.
-pub fn page(title: &str, view: View, events: Option<&str>, body: Markup) -> Markup {
-    let body_class = match view {
-        View::Bar => "overlay",
-        View::Full { .. } => "overlay fullscreen",
-    };
+pub fn page(title: &str, lang: Lang, events: Option<&str>, body: Markup) -> Markup {
     html! {
         (DOCTYPE)
-        html lang="en" {
-            head {
+        html lang=(lang.code()){
+            head{
                 meta charset="utf-8";
-                title { (title) }
-                @for href in view.styles() { link rel="stylesheet" href=(href); }
-                @if events.is_some() { script src="/static/overlay.js" defer {} }
+                title {(title)}
+                @for href in ["/static/overlay.css","/static/draft-full.css","/static/broadcast.css"]{
+                    link rel="stylesheet" href=(href);
+                }
+                @if events.is_some(){script src="/static/overlay.js" defer {}}
             }
-            body class=(body_class) {
-                div #root data-events=[events] { (body) }
-            }
+            body.overlay {div #root data-events=[events] {(body)}}
         }
     }
 }
 
 // ---------------------------------------------------------------- bar
 
-fn bar(d: Option<&Draft>, m: &MatchInfo) -> Markup {
+fn bar(d: Option<&Draft>, m: &MatchInfo, l: Lang) -> Markup {
     let Some(d) = d else {
         return html! { div.draft.idle {} };
     };
     html! {
         div.draft {
-            (bar_team(Side::Radiant, m, &d.radiant, d, d.radiant_reserve))
+            (bar_team(Side::Radiant, m, &d.radiant, d, d.radiant_reserve,l))
             div.clock {
                 @if let Some(side) = d.active {
                     div.phase.(side_class(side)) {
-                        (m.team(side).name) " " (phase_word(d).to_lowercase())
+                        (m.team(side).name) " " (phase_word(d,l).to_lowercase())
                     }
                     div.time { (clock(d.time_remaining)) }
                 }
             }
-            (bar_team(Side::Dire, m, &d.dire, d, d.dire_reserve))
+            (bar_team(Side::Dire, m, &d.dire, d, d.dire_reserve,l))
         }
     }
 }
 
-fn bar_team(side: Side, m: &MatchInfo, t: &TeamDraft, d: &Draft, reserve: i64) -> Markup {
+fn bar_team(side: Side, m: &MatchInfo, t: &TeamDraft, d: &Draft, reserve: i64, l: Lang) -> Markup {
     let active = d.active == Some(side);
     html! {
         section.team.(side_class(side)).active[active] {
             header {
                 span.name { (m.team(side).name) }
-                span.reserve title="Reserve time" { (clock(reserve)) }
+                span.reserve title=(l.t("Reserve time","Lisäaika")) { (clock(reserve)) }
             }
             div.picks {
                 @for (i, h) in padded(&t.picks, PICKS).into_iter().enumerate() {
@@ -157,7 +144,7 @@ fn bar_slot(hero: Option<&Hero>, kind: &str, by: Option<&PickedBy>) -> Markup {
 
 // ---------------------------------------------------------- fullscreen
 
-fn full(d: Option<&Draft>, m: &MatchInfo, still: bool) -> Markup {
+fn full(d: Option<&Draft>, m: &MatchInfo, still: bool, l: Lang) -> Markup {
     let active = d.and_then(|d| d.active);
     let urgent = d.is_some_and(|d| d.active.is_some() && d.time_remaining <= URGENT);
     html! {
@@ -166,35 +153,35 @@ fn full(d: Option<&Draft>, m: &MatchInfo, still: bool) -> Markup {
             header.event {
                 @if let Some(e) = &m.event { span.event-name { (e) } }
                 @if let Some(n) = m.wins_needed {
-                    span.series { "Best of " (2 * n - 1) }
+                    span.series { (l.series(2*n-1)) }
                 }
             }
-            (full_side(Side::Radiant, m, d, still))
+            (full_side(Side::Radiant,m,d,still,l))
             div.center {
                 @match d {
                     Some(d) => {
                         @if let Some(side) = d.active {
-                            div.phase-word aria-hidden="true" { (phase_word(d)) }
+                            div.phase-word aria-hidden="true" { (phase_word(d,l)) }
                             div.on-clock.(side_class(side)) {
                                 span.who { (m.team(side).name) }
-                                span.what { (phase_word(d)) }
+                                span.what { (phase_word(d,l)) }
                             }
                             div.timer { (clock(d.time_remaining)) }
-                            div.step { (step_label(d)) }
+                            div.step { (step_label(d,l)) }
                         }
                     }
                     None => {
                         div.versus { "VS" }
-                        div.step { "Draft starts soon" }
+                        div.step { (l.t("Draft starts soon","Valinnat alkavat pian")) }
                     }
                 }
             }
-            (full_side(Side::Dire, m, d, still))
+            (full_side(Side::Dire,m,d,still,l))
         }
     }
 }
 
-fn full_side(side: Side, m: &MatchInfo, d: Option<&Draft>, still: bool) -> Markup {
+fn full_side(side: Side, m: &MatchInfo, d: Option<&Draft>, still: bool, l: Lang) -> Markup {
     let info = m.team(side);
     let empty = TeamDraft::default();
     let (t, reserve) = match (d, side) {
@@ -221,30 +208,37 @@ fn full_side(side: Side, m: &MatchInfo, d: Option<&Draft>, still: bool) -> Marku
                 @if !info.tag.is_empty() { span.tag { (info.tag) } }
                 span.team-name.long[info.name.chars().count() > 13] { (info.name) }
                 @if let Some(n) = m.wins_needed {
-                    span.pips title="Series wins" {
+                    span.pips title=(l.t("Series wins","Sarjavoitot")) {
                         @for i in 0..n { i.pip.won[i < info.wins] {} }
                     }
                 }
             }
             div.cards {
                 @for (i, h) in padded(&t.picks, PICKS).into_iter().enumerate() {
-                    (card(h, i, next == Some((true, i)), still, info.by(i)))
+                    (card(h, i, next == Some((true, i)), still, info.by(i),l))
                 }
             }
             div.ban-row {
-                span.ban-label { "Bans" }
+                span.ban-label { (l.t("Bans","Bännit")) }
                 @for (i, h) in padded(&t.bans, BANS).into_iter().enumerate() {
                     (ban(h, next == Some((false, i))))
                 }
             }
             @if let Some(r) = reserve {
-                div.reserve { span { "Reserve" } b { (clock(r)) } }
+                div.reserve { span { (l.t("Reserve","Lisäaika")) } b { (clock(r)) } }
             }
         }
     }
 }
 
-fn card(hero: Option<&Hero>, i: usize, next: bool, still: bool, by: Option<&PickedBy>) -> Markup {
+fn card(
+    hero: Option<&Hero>,
+    i: usize,
+    next: bool,
+    still: bool,
+    by: Option<&PickedBy>,
+    l: Lang,
+) -> Markup {
     html! {
         @match hero {
             Some(h) => div.card.filled data-hero=(h.class) {
@@ -256,7 +250,7 @@ fn card(hero: Option<&Hero>, i: usize, next: bool, still: bool, by: Option<&Pick
                             autoplay muted loop playsinline {}
                     }
                 }
-                @if let Some(b) = by { (played_by(b)) }
+                @if let Some(b) = by { (played_by(b,l)) }
                 div.hero-name { (h.name) }
             },
             None => div.card.empty.next[next] {
@@ -268,18 +262,18 @@ fn card(hero: Option<&Hero>, i: usize, next: bool, still: bool, by: Option<&Pick
 
 /// The callout naming who plays a pick: certain once the player has taken
 /// the hero, otherwise the most likely player and their record on it.
-fn played_by(b: &PickedBy) -> Markup {
+fn played_by(b: &PickedBy, l: Lang) -> Markup {
     html! {
         div.played-by.guess[b.record.is_some()] {
             @match b.record {
                 Some(r) => {
-                    span.by-hint { "Likely" }
+                    span.by-hint { (l.t("Likely","Arvio")) }
                     span.by-name { (b.name) }
                     span.by-stat {
-                        (r.games) @if r.games == 1 { " game" } @else { " games" }
+                        (l.games(r.games))
                         // A win rate over a handful of games says nothing.
                         @if r.games >= MIN_GAMES_FOR_RATE {
-                            " · " (100 * r.wins / r.games) "%"
+                            " · " (100 * u64::from(r.wins) / u64::from(r.games)) "%"
                         }
                     }
                 }
@@ -301,24 +295,34 @@ fn ban(hero: Option<&Hero>, next: bool) -> Markup {
 }
 
 /// "Pick 6 of 10" style progress through the draft.
-fn step_label(d: &Draft) -> String {
+fn step_label(d: &Draft, l: Lang) -> String {
     let filled = |f: fn(&TeamDraft) -> &Vec<Option<&'static Hero>>| {
         [&d.radiant, &d.dire]
             .iter()
             .map(|t| f(t).iter().flatten().count())
             .sum::<usize>()
     };
-    if d.pick {
-        format!("Pick {} of {}", filled(|t| &t.picks) + 1, 2 * PICKS)
+    let (done, total) = if d.pick {
+        (filled(|t| &t.picks), 2 * PICKS)
     } else {
-        format!("Ban {} of {}", filled(|t| &t.bans) + 1, 2 * BANS)
-    }
+        (filled(|t| &t.bans), 2 * BANS)
+    };
+    format!(
+        "{} {} {} {total}",
+        phase_word(d, l),
+        (done + 1).min(total),
+        l.t("of", "/")
+    )
 }
 
 // ------------------------------------------------------------- shared
 
-fn phase_word(d: &Draft) -> &'static str {
-    if d.pick { "Pick" } else { "Ban" }
+fn phase_word(d: &Draft, l: Lang) -> &'static str {
+    if d.pick {
+        l.t("Pick", "Valinta")
+    } else {
+        l.t("Ban", "Bänni")
+    }
 }
 
 fn padded(slots: &[Option<&'static Hero>], n: usize) -> Vec<Option<&'static Hero>> {
@@ -348,7 +352,9 @@ mod tests {
 
     fn info() -> MatchInfo {
         MatchInfo {
+            winner: None,
             radiant: TeamInfo {
+                players: vec![],
                 name: "Rad".into(),
                 tag: "R".into(),
                 wins: 1,
@@ -364,6 +370,7 @@ mod tests {
                 ],
             },
             dire: TeamInfo {
+                players: vec![],
                 name: "Dire Co".into(),
                 tag: "".into(),
                 wins: 0,
@@ -385,7 +392,9 @@ mod tests {
 
     #[test]
     fn bar_renders_sample() {
-        let html = View::Bar.render(Some(&sample()), &info()).into_string();
+        let html = View::Bar
+            .render(Some(&sample()), &info(), Lang::En)
+            .into_string();
         assert!(html.contains("Earthshaker"));
         assert!(html.contains("Dire Co pick"));
         assert!(html.contains(">0:21<"));
@@ -397,14 +406,14 @@ mod tests {
 
     #[test]
     fn bar_idle_without_draft() {
-        let html = View::Bar.render(None, &info()).into_string();
+        let html = View::Bar.render(None, &info(), Lang::En).into_string();
         assert_eq!(html, r#"<div class="draft idle"></div>"#);
     }
 
     #[test]
     fn full_renders_sample() {
         let html = View::Full { still: false }
-            .render(Some(&sample()), &info())
+            .render(Some(&sample()), &info(), Lang::En)
             .into_string();
         assert!(html.contains(r#"data-active="dire""#));
         assert!(html.contains("renders/earthshaker.webm"));
@@ -422,7 +431,7 @@ mod tests {
         assert!(html.contains(r#"<div class="played-by"><span class="by-name">Known</span>"#));
 
         let still = View::Full { still: true }
-            .render(Some(&sample()), &info())
+            .render(Some(&sample()), &info(), Lang::En)
             .into_string();
         assert!(!still.contains("<video"));
         assert!(still.contains("renders/earthshaker.png"));
@@ -433,12 +442,12 @@ mod tests {
         let mut d = sample();
         d.time_remaining = 4;
         let html = View::Full { still: true }
-            .render(Some(&d), &info())
+            .render(Some(&d), &info(), Lang::En)
             .into_string();
         assert!(html.contains("full urgent"));
 
         let idle = View::Full { still: true }
-            .render(None, &info())
+            .render(None, &info(), Lang::En)
             .into_string();
         assert!(idle.contains("full idle"));
         assert!(idle.contains("Draft starts soon"));

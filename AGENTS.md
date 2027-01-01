@@ -19,6 +19,11 @@ planned. Start with [README.md](README.md) for the operator workflow,
   player assignment and maud rendering live in `src/dota/{gsi,players,overlay}.rs`.
   Preserve the fixed slot order used by `static/overlay.js` to update the DOM.
   The binary embeds local assets and fixtures. There is no Node build.
+- `src/dota/broadcast.rs` holds bilingual scene text and presentation state.
+  `src/server/scenes.rs` serves OBS pages and events. `src/server/console.rs`
+  handles operator changes. Keep both languages, both themes, the fixed URLs
+  and the switchable program source working. Update [the Finnish guide](docs/LAN-FI.md)
+  when changing operator steps.
 - Avoid pro-only data sources. OpenDota requests need a User-Agent. Handle
   empty histories and disabled lookups. Keep the sample draft and player
   histories consistent so tests and demos need no OpenDota requests.
@@ -45,7 +50,7 @@ cargo test --locked
 ```
 
 Linux CI also runs `cargo build --locked && python3 tests/browser.py`.
-For overlay changes inspect both demo views at 1920×1080 and test live
+For overlay changes inspect all eight demo views at 1920×1080 and test live
 updates. Use `SHOW_ART=1` for visual checks. After runtime or embedded asset changes, rebuild with
 `cargo build --release` and remind the user to restart the server from
 `target/release/servujatkot`.
