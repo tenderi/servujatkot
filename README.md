@@ -190,6 +190,17 @@ Both commands also accept `--token`. The installer writes the token into
 the GSI cfg. A missing or mismatched token on a GSI POST returns HTTP 401
 and increments the rejection count on `/control`.
 
+### Host names
+
+The server answers only requests addressed to `localhost`, `127.0.0.1`,
+`[::1]` or the `--bind` address, and refuses others with HTTP 403. This
+covers the control page, the OBS overlays and Dota's posts, and stops a web
+page from reaching the server under a name of its own. To use another name,
+such as the casting PC's hostname, in OBS, the browser or `--uri`, add it with
+`serve --allow-host casting-pc.local`. Repeat the flag for more names, or set
+`SERVUJATKOT_ALLOWED_HOSTS` to a comma-separated list. Leave out the port.
+With `--bind 0.0.0.0` any IP address is accepted, but names still need the flag.
+
 The server strips `auth` before saving, recording or returning the payload
 through `/api/dota/state`. Names and account IDs remain visible there.
 

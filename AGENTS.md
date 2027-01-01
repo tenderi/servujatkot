@@ -15,6 +15,8 @@ planned. Start with [README.md](README.md) for the operator workflow,
 - `src/dota/install.rs` plans filesystem changes and `src/dota/saved.rs` reads
   Steam userdata. Preserve directory confirmation, dry runs, existing snapshot
   entries and symlink targets. `--yes` requires an explicit Dota directory.
+- `src/guard.rs` checks every request before it reaches a route, starting with
+  the `Host` header.
 - `src/server.rs` handles axum routes, player lookups and SSE. Dota parsing,
   player assignment and maud rendering live in `src/dota/{gsi,players,overlay}.rs`.
   Preserve the fixed slot order used by `static/overlay.js` to update the DOM.
