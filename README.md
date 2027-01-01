@@ -267,6 +267,11 @@ run `servujatkot dota install --config yours.toml`. Preview the cast cfg with
 fallbacks with an empty snapshot. The installer rejects unknown TOML fields,
 duplicate settings, and conflicting switch, bind or camera keys.
 
+**Only use a config file you trust.** Its values, binds and `[extra]` lines are
+copied into console cfg files that Dota runs, so a config from someone else can
+run any console command, including rebinding your keys. Those checks do not
+make it safe. Read it first, as you would a script.
+
 ## Releases
 
 After Linux and Windows CI and both builds succeed, a pushed `v*` tag publishes a GitHub release
