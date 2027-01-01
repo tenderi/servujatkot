@@ -130,6 +130,11 @@ def exercise(server, driver):
         assert js("return document.querySelector('.result .ribbon').textContent==='Winners'")
         js("""fetch('/control/scene',{method:'POST',body:new URLSearchParams({scene:'game'})})""")
         wait(lambda: js("return !!document.querySelector('.broadcast[data-scene=game]:empty')"))
+        # Both theme assets must decode in the browser without outside network access.
+        js("""window.art = ['/static/einonpirtti.webp', '/static/kippis.svg'].map(src => {
+            const img = new Image(); img.src = src; return img;
+        })""")
+        wait(lambda: js("return window.art.every(img => img.complete && img.naturalWidth > 0)"))
         for scene in ["starting","intro","draft/full","draft","spotlight","scoreboard","break","victory"]:
             visit(f"/dota/{scene}/demo?theme=nordic-beer&lang=fi&still=1")
             assert js("return !!document.querySelector('.nordic-beer[lang=fi]')")

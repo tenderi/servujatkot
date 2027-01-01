@@ -97,7 +97,7 @@ pub(super) fn desk(show: &Show, info: &MatchInfo) -> Markup {
     let beer = show.style.theme == Theme::NordicBeer;
     html! {
         header.desk-head {
-            img src="/static/cheers.webp" alt="";
+            img src="/static/kippis.svg" alt="";
             h1 {"SERVUJATKOT"}
             form method="post" action="/control/style" {
                 select name="theme" aria-label=(l.t("Theme","Teema")) {
