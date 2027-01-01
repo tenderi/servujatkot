@@ -2,7 +2,10 @@
 
 ## Shape
 
-One Rust binary that runs on the casting PC. Linux is the target for now; the code avoids Linux-only assumptions outside `dota/install.rs`.
+One Rust binary runs on the casting PC. Releases target Linux musl and
+Windows MSVC on x86-64. Windows checks Steam's registry entry and the
+Program Files roots, and queries `tasklist.exe` for `dota2.exe`. Linux checks
+`/proc`. Set `SERVUJATKOT_STEAM_DIR` to search one specific Steam root.
 
 - **CLI subcommands per game** (`servujatkot dota …`, later `servujatkot cs …`)
   for one-off jobs: installing configs and the GSI cfg into the game, linting logs.
@@ -10,13 +13,19 @@ One Rust binary that runs on the casting PC. Linux is the target for now; the co
   POSTs from the game client and serves the overlays as OBS browser sources,
   plus a `/control` page for the operator.
 
-There is no Node and no build step. Pages are rendered on the server with maud.
-Live updates use Server-Sent Events: on each GSI packet the server re-renders
-the overlay fragment and pushes it, and a five-line `static/overlay.js` swaps it
-in. CSS and JS are compiled into the binary.
+Cargo embeds the local CSS, JavaScript, TOML and JSON. There is no separate
+frontend build. Maud renders the initial page. Each live view subscribes to
+`/dota/draft/events` via EventSource. The server renders on connection,
+accepted GSI posts, operator edits, completed player lookups and one-second
+ticks for stale feeds. A shared `OnceLock` holds the parsed draft and
+player assignments until the data changes. Each stream
+drops consecutive identical fragments. `static/overlay.js` compares children
+by position and updates changed nodes and attributes so existing hero art
+and animations survive timer ticks.
 
-State is in memory only: the last GSI payload, the team names and the player
-lookups. Nothing needs to survive a restart yet.
+The latest payload, team overrides, counters and lookup cache live in memory.
+`serve --record FILE` optionally appends sampled JSON lines to disk. See
+[recording and replay](TESTING.md#inspect-a-recording).
 
 ## Dota 2
 
@@ -24,50 +33,55 @@ lookups. Nothing needs to survive a restart yet.
 
 The original [pimpcasting](https://github.com/Pimpmuckl/pimpcasting) (v0.7.1,
 2020) is unlicensed, so nothing here is copied from it. Our config was written
-fresh from the same ideas: slow camera, no edge-pan, WASD camera, assisted
-camera on MOUSE4 or held SHIFT, and separate cast and play cfgs.
+fresh with slower camera movement, disabled edge pan, assisted camera on
+MOUSE4 or SHIFT, and separate cast and play cfgs.
 
-The config is **data, not a .cfg file**. Each setting carries both its cast and
-play values, a note, and a `checked` date. That makes keeping it current a
-review of a TOML diff. The `checked` dates are honest only if they come from
-`dota lint-log` against a real client.
-
-Known gaps, as of 2026-10-29:
-- No setting has been checked against the current client yet.
-- Camera spot coordinates (`[[spot]]`) are empty. The rune, Roshan pit,
-  Tormentor and Lotus locations have all moved since 2020.
-- `lint-log`'s regexes for "unknown command" and cheat-protected lines are
-  guesses at Source 2's wording. Fix them against a real `console.log`.
+[casting.toml](../configs/dota/casting.toml) defines settings, binds, camera
+spots and extra console commands. Settings have a cast value and may have
+a play fallback. All `checked` dates are blank. Verify the cast marker and
+run `dota lint-log` against a real console log before dating a setting.
+The rejection patterns still need validation against client output. The
+four camera spots lack coordinates and keys, so they generate no binds.
 
 ### Installer
 
 `dota/install.rs` searches the Steam roots (native, `~/.steam` links, Flatpak,
 Snap) and every library in `libraryfolders.vdf`, deduplicating by canonical
 path. It **never picks a folder silently**: a discovered folder is shown for
-confirmation, and if there are several the user chooses. Work is computed as a
-`Plan` first, so `--dry-run` prints it and the user approves it before
-anything is written. The autoexec change is a marker-delimited block, so it's
-idempotent and uninstall removes exactly that. Writes happen in place rather
-than by temp-file-and-rename, so a symlinked `autoexec.cfg` stays a symlink.
+confirmation, and if there are several the user chooses. An explicit `--dota-dir` or
+`SERVUJATKOT_DOTA_DIR` bypasses discovery and is required for `--yes`.
+The installer validates the TOML and key assignments before planning.
+Planning resolves any autoexec symlink. A dry run prints the plan. Applying
+it stages replacements and backups beside each destination.
+Each rename is atomic. If a change fails, earlier changes roll back in reverse
+order. A process kill or power loss can still interrupt the multi-file update.
+Uninstall removes the managed block and preserves other autoexec edits.
 
 ### Restoring the player's settings
 
-Dota writes every non-default convar and console bind to
-`<Steam>/userdata/<account>/570/local/cfg/` (`user_convars_0_slot0.vcfg`,
-`machine_convars.vcfg`, `user_keys_0_slot0.vcfg`, all KeyValues) on exit, so
-whatever the cast cfg sets persists. Restoring files alone is therefore not
-enough. `dota/saved.rs` parses those files. On the first install it records
-the current value of every convar and key we touch into
-`servujatkot_snapshot.json`, and only ever adds to it, because later runs
-may see casting values. The play cfg is rendered from the snapshot. Uninstall
-compares the saved files against it and refuses while they differ. We never
-write Dota's own files: they're Steam Cloud-synced. Both commands refuse to
-run while a `dota2` process exists.
+Dota persists console changes on exit. Both installer commands check for a
+running `dota2` process before reading settings. The first install uses the Steam account
+with the newest `userdata/<account>/570/local/cfg/user_convars_0_slot0.vcfg`,
+independently of the chosen game folder. The snapshot pins that directory.
+An unavailable original account blocks reinstallation and requires `--force`
+for removal. Initial installs without userdata require `--allow-missing-userdata`.
 
-Open gap: a convar absent from the saved files is at its default, which we
-can't read. It falls back to casting.toml's `play`, or stays unrestorable.
-Typing a convar's name in the console prints its default, so `lint-log` could
-learn the defaults from a `-condebug` log. That would close the gap.
+`src/dota/saved.rs` reads `user_convars_0_slot0.vcfg`, `machine_convars.vcfg`
+and `user_keys_0_slot0.vcfg`. These Steam Cloud files are read-only to
+servujatkot.
+
+Install extends `servujatkot_snapshot.json` without overwriting existing
+entries. The installed play cfg restores recorded binds and convars even after
+a setting disappears from the config. Missing binds become unbound. For missing convars the
+snapshot records a TOML fallback if available. Otherwise the play cfg
+leaves the casting value in place. The standalone `dota cfg --play` preview
+uses an empty snapshot.
+
+Uninstall compares restorable settings and non-switch binds only when it
+has both a snapshot and userdata. Differences block removal unless forced.
+The switch keys remain available to run the play cfg, so uninstall prints
+their restore commands after applying a checked plan. It removes the
+snapshot and autoexec backup along with the cfgs and managed block.
 
 ### Game State Integration
 
@@ -94,32 +108,50 @@ Yandex, mid-draft) with a test `auth` token added. It powers the tests and the
 Each view (`overlay::View`) renders the same data: `Bar` is the lower third,
 `Full` the 1920×1080 scene (`static/draft-full.css`). The scene uses Valve's
 animated hero renders (WebM with alpha, ~3–5 MB each, square 1440 px) and
-falls back to the PNG renders with `?still=1`. Names typed on `/control`
-override the league data; an empty field goes back to it.
+uses PNG renders with `?still=1`. Names typed on `/control`
+override the corresponding league name and hide its tag. Clearing the field
+restores the league data. Demo pages read overrides on load and use bundled
+stats even when live lookups are disabled.
+
+`src/server/corrections.rs` applies slot overrides to the parsed draft only.
+Manual players and occupied slots are excluded from guesses. Reset clears
+the live match and corrections but keeps cached histories. After three missed
+10-second heartbeats the live draft hides. The browser also hides the overlay
+after 30 seconds of SSE connection errors.
 
 ### Who plays each pick
 
-`dota/players.rs`. While spectating, GSI's `player` block has all ten players'
-`name` and `accountid` from the draft onward (confirmed 2026-10-30). Their
-`hero.<team>.<playerN>.id` stays 0 until they take a hero after the draft; once
-it's set, that's the answer. Until then the server guesses. On the first packet
-naming a player, it fetches `api.opendota.com/api/players/{id}/heroes` (all time by
-default; `--player-days N` adds `?date=N`) in the background (10 calls a match, cached for the server's life, failures
-retried after a minute; OpenDota's free tier allows 60 a minute and rejects
-requests with no user agent). The guess gives each player at most one hero and
+`src/dota/players.rs` reads spectator names and account IDs from `player`.
+A matching `hero.<team>.<playerN>.id` takes precedence over a guess.
+The sample ends mid-draft, before those IDs are assigned.
+
+For each nonzero account ID, the server fetches
+`api.opendota.com/api/players/{id}/heroes` in the background with a
+User-Agent. The default is all time. Positive `--player-days N` adds
+`?date=N`. Up to four lookups run at once. Successful responses stay in memory
+until restart. A new process can reuse disk entries younger than six hours,
+keyed by days and account ID. Packets retry failures after 60 seconds,
+doubling the delay to a maximum of 15 minutes. `--no-player-stats` skips
+both network and disk lookup.
+
+The guess gives each player at most one hero and
 picks the assignment with the most total games on the drafted heroes.
 Heroes nobody has played get no name, and the win rate shows from 5 games up.
 
-For amateur games this depends on players exposing public match data; without
-it OpenDota has their matches but not their account. Unverified: the moment
-`hero.id` gets set (the capture ends mid-draft), and whether OpenDota counts
-private lobby games. `data/dota/sample_player_heroes.json` holds the sample
-players' stats for the drafted heroes, so `/demo` and the tests work offline.
+Amateur players may lack public history. Whether private lobby games
+count and when the client reports hero assignments still need live checks.
+`data/dota/sample_player_heroes.json` supplies the demo players' stats.
 
-Auth: when `--token` is set, posts whose `auth.token` doesn't match get a 401
-and are counted on `/control`. The server binds to loopback by default.
-If you run Dota and OBS on different machines, bind to the LAN address and keep
-the token.
+### Access and recording
+
+The default bind is loopback. `--token` or `SERVUJATKOT_TOKEN` checks
+`auth.token` on `POST /gsi/dota`. Mismatches return 401 and increment the
+rejection count before recording or updating live state. The handler removes
+top-level `auth` before retaining state. The recorder also strips it.
+Outside loopback, a separate operator password protects controls and
+`GET /api/dota/state` via HTTP Basic authentication. Browser form posts
+with a mismatched origin are rejected. OBS pages remain open. See
+[network limits](../README.md#gsi-token-and-network-access).
 
 ### Hero data
 
@@ -133,13 +165,16 @@ curl -sL https://raw.githubusercontent.com/odota/dotaconstants/master/build/hero
 > data/dota/heroes.json
 ```
 
-Portraits load at runtime from `cdn.steamstatic.com/apps/dota2/images/dota_react/heroes/<class>.png`.
+`src/cache.rs` serves known hero filenames from the user cache with byte
+range support and redirects misses to Valve. `dota cache-heroes` downloads
+the selected art explicitly, checks the file signatures and stages writes
+before replacing existing files.
 
 ## Roadmap
 
 Dota 2, roughly in order:
 1. Check the casting config against a live client; calibrate camera spots.
-2. Capture a real draft payload; confirm or fix bans; add manual ban input on `/control`.
+2. Capture the end of a draft to check hero assignment timing.
 3. Scoreboard / top bar (kills, net worth lead, clock) from the same feed.
 4. Player cams overlay: the hero and items of the selected player.
 5. Roshan/Aegis and buyback timers.

@@ -7,6 +7,8 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::Semaphore;
 
 use anyhow::{Context, Result};
 use serde::Deserialize;
@@ -44,13 +46,20 @@ pub fn parse_roster(payload: &Value) -> Option<Roster> {
         else {
             return Vec::new();
         };
-        let mut keys: Vec<&String> = players.keys().collect();
+        let mut keys: Vec<&String> = players
+            .keys()
+            .filter(|k| {
+                k.strip_prefix("player")
+                    .is_some_and(|id| id.parse::<u8>().is_ok_and(|n| n < 10))
+            })
+            .collect();
         keys.sort_by_key(|k| {
             k.trim_start_matches("player")
                 .parse::<u32>()
                 .unwrap_or(u32::MAX)
         });
         keys.into_iter()
+            .take(5)
             .filter_map(|k| {
                 let p = &players[k];
                 // Strings in practice; numbers accepted in case that changes.
@@ -116,11 +125,12 @@ pub fn parse_hero_stats(json: &str) -> Result<HeroStats> {
         .collect())
 }
 
-/// Fetches player hero stats from OpenDota. No key needed; the free tier
-/// allows 60 calls a minute, and a match costs ten.
+/// Fetch public hero histories, sharing a concurrency limit across matches.
 #[derive(Clone)]
 pub struct OpenDota {
     client: reqwest::Client,
+    slots: Arc<Semaphore>,
+    cache: Option<std::path::PathBuf>,
     /// Only games from the last this many days; 0 = all time.
     pub days: u32,
 }
@@ -132,10 +142,31 @@ impl OpenDota {
             .user_agent(concat!("servujatkot/", env!("CARGO_PKG_VERSION")))
             .timeout(std::time::Duration::from_secs(15))
             .build()?;
-        Ok(OpenDota { client, days })
+        Ok(OpenDota {
+            client,
+            days,
+            slots: Arc::new(Semaphore::new(4)),
+            cache: crate::cache::root().map(|root| root.join("players").join(days.to_string())),
+        })
     }
 
     pub async fn hero_stats(&self, account_id: u64) -> Result<HeroStats> {
+        let _slot = self.slots.acquire().await?;
+        let cache = self
+            .cache
+            .as_ref()
+            .map(|dir| dir.join(format!("{account_id}.json")));
+        if let Some(path) = &cache
+            && let Ok(meta) = tokio::fs::metadata(path).await
+            && let Ok(modified) = meta.modified()
+            && modified
+                .elapsed()
+                .is_ok_and(|age| age < Duration::from_secs(6 * 3600))
+            && let Ok(body) = tokio::fs::read_to_string(path).await
+            && let Ok(stats) = parse_hero_stats(&body)
+        {
+            return Ok(stats);
+        }
         let mut url = format!("https://api.opendota.com/api/players/{account_id}/heroes");
         if self.days > 0 {
             url += &format!("?date={}", self.days);
@@ -148,7 +179,13 @@ impl OpenDota {
             .error_for_status()?
             .text()
             .await?;
-        parse_hero_stats(&body)
+        let stats = parse_hero_stats(&body)?;
+        if let Some(path) = cache
+            && let Err(e) = crate::cache::save(path, body.into_bytes()).await
+        {
+            tracing::warn!("player cache write failed: {e}");
+        }
+        Ok(stats)
     }
 }
 
@@ -196,15 +233,8 @@ pub fn picked_by(
         .filter(|(i, _)| out[*i].is_none())
         .filter_map(|(i, h)| h.map(|h| (i, h.id)))
         .collect();
-    let records: Vec<HeroStats> = free_players
-        .iter()
-        .map(|p| {
-            stats(p.account_id)
-                .map(|s| (*s).clone())
-                .unwrap_or_default()
-        })
-        .collect();
-    let games = |player: usize, hero: u32| records[player].get(&hero).copied();
+    let records: Vec<_> = free_players.iter().map(|p| stats(p.account_id)).collect();
+    let games = |player: usize, hero: u32| records[player].as_ref()?.get(&hero).copied();
 
     // At most 5 picks and 5 players: trying every assignment is instant.
     fn search(
@@ -356,5 +386,20 @@ mod tests {
         };
         let none = |_| None;
         assert_eq!(picked_by(&team, &draft, &none), vec![None]);
+    }
+
+    #[tokio::test]
+    async fn cached_player_history_is_reused_by_new_clients() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = br#"[{"hero_id":7,"games":14,"win":9}]"#;
+        crate::cache::save(tmp.path().join("42.json"), data.to_vec())
+            .await
+            .unwrap();
+        for _ in 0..2 {
+            let mut client = OpenDota::new(0).unwrap();
+            client.cache = Some(tmp.path().to_path_buf());
+            let stats = client.hero_stats(42).await.unwrap();
+            assert_eq!(stats[&7].wins, 9);
+        }
     }
 }

@@ -1,3 +1,4 @@
+mod cache;
 mod dota;
 mod record;
 mod server;
@@ -25,11 +26,12 @@ struct Cli {
 #[derive(Subcommand)]
 enum Cmd {
     /// Run the GSI receiver and overlay server.
+    /// LAN binds require a token and a separate SERVUJATKOT_CONTROL_PASSWORD (user operator).
     Serve {
         #[arg(long, default_value = "127.0.0.1:3000", env = "SERVUJATKOT_BIND")]
         bind: SocketAddr,
         /// Require this token in GSI posts (must match `dota install --token`).
-        #[arg(long, env = "SERVUJATKOT_TOKEN")]
+        #[arg(long, env = "SERVUJATKOT_TOKEN", hide_env_values = true)]
         token: Option<String>,
         /// Append received game state to this file (JSON lines) for later analysis.
         #[arg(long)]
@@ -50,11 +52,26 @@ enum Cmd {
 
 #[derive(Subcommand)]
 enum DotaCmd {
+    /// Preload all hero portraits and still renders for offline OBS use.
+    CacheHeroes {
+        /// Limit downloads to a hero class such as earthshaker. Repeat for more.
+        #[arg(long)]
+        hero: Vec<String>,
+        /// Also download animated WebM renders (hundreds of MB).
+        #[arg(long)]
+        video: bool,
+        /// Replace existing assets too.
+        #[arg(long)]
+        refresh: bool,
+    },
     /// Install the configs, GSI cfg and autoexec binds into Dota 2.
     Install {
         /// The `dota 2 beta` directory. Found in your Steam libraries if omitted.
         #[arg(long, env = "SERVUJATKOT_DOTA_DIR")]
         dota_dir: Option<PathBuf>,
+        /// Allow installing without an original Steam settings snapshot.
+        #[arg(long)]
+        allow_missing_userdata: bool,
         /// Source TOML. Defaults to the one built into this binary.
         #[arg(long)]
         config: Option<PathBuf>,
@@ -65,7 +82,7 @@ enum DotaCmd {
         #[arg(long, default_value = "http://127.0.0.1:3000/gsi/dota")]
         uri: String,
         /// Token Dota sends with game state (must match `serve --token`).
-        #[arg(long, env = "SERVUJATKOT_TOKEN")]
+        #[arg(long, env = "SERVUJATKOT_TOKEN", hide_env_values = true)]
         token: Option<String>,
         /// Show what would be written without writing anything.
         #[arg(long)]
@@ -121,6 +138,8 @@ async fn main() -> Result<()> {
             no_player_stats,
             player_days,
         } => {
+            let password = std::env::var("SERVUJATKOT_CONTROL_PASSWORD").ok();
+            let auth = server::operator_auth(bind.ip(), token.as_deref(), password.as_deref())?;
             let recorder = record.as_deref().map(record::Recorder::open).transpose()?;
             if let Some(p) = &record {
                 tracing::info!("recording game state to {}", p.display());
@@ -136,9 +155,9 @@ async fn main() -> Result<()> {
                 .then(|| dota::players::OpenDota::new(player_days))
                 .transpose()?;
             let app = server::App::new(token, recorder, opendota);
-            axum::serve(listener, server::router(app)).await?;
+            axum::serve(listener, server::router(app, auth)).await?;
         }
-        Cmd::Dota { cmd } => dota_cmd(cmd)?,
+        Cmd::Dota { cmd } => dota_cmd(cmd).await?,
     }
     Ok(())
 }
@@ -152,11 +171,17 @@ fn load_config(path: Option<&PathBuf>) -> Result<CastingConfig> {
     }
 }
 
-fn dota_cmd(cmd: DotaCmd) -> Result<()> {
+async fn dota_cmd(cmd: DotaCmd) -> Result<()> {
     match cmd {
+        DotaCmd::CacheHeroes {
+            video,
+            refresh,
+            hero,
+        } => cache::prefetch(video, refresh, hero).await?,
         DotaCmd::Install {
             dota_dir,
             config,
+            allow_missing_userdata,
             cast_key,
             play_key,
             uri,
@@ -175,6 +200,12 @@ fn dota_cmd(cmd: DotaCmd) -> Result<()> {
             };
             let saved_dir = pick_saved_dir();
             let plan = install::plan_install(&dir, saved_dir.as_deref(), &c, &opts)?;
+            if plan.reads.is_empty() && !dry_run && !allow_missing_userdata {
+                anyhow::bail!(
+                    "{}\nNo original Steam userdata. Check SERVUJATKOT_STEAM_DIR or pass --allow-missing-userdata to accept incomplete restoration.",
+                    plan.describe()
+                );
+            }
             if run_plan(&plan, dry_run, yes)? {
                 println!(
                     "\nInstalled into {}.\nFor the overlay, add -gamestateintegration to Dota's Steam launch options.\nStart Dota: {cast_key} loads the casting setup, {play_key} puts your settings back.",
@@ -255,8 +286,8 @@ fn run_plan(plan: &install::Plan, dry_run: bool, yes: bool) -> Result<bool> {
 /// Dota's saved-settings directory, newest first. Shown in the plan the user
 /// confirms, so no separate prompt.
 fn pick_saved_dir() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME")?;
-    let roots = install::steam_roots(std::path::Path::new(&home));
+    let home = install::home_dir()?;
+    let roots = install::steam_roots(&home);
     dota::saved::find_saved_dirs(&roots).into_iter().next()
 }
 
@@ -290,7 +321,7 @@ fn pick_dota_dir(given: Option<PathBuf>, yes: bool) -> Result<PathBuf> {
 }
 
 fn ensure_dota_closed() -> Result<()> {
-    if install::dota_running() {
+    if install::dota_running()? {
         anyhow::bail!(
             "Dota 2 is running. Quit it first: it saves its settings on exit, and those are what this reads."
         );

@@ -107,7 +107,7 @@ impl League {
     /// Wins needed to take the series, from `boN`.
     pub fn wins_needed(&self) -> Option<i64> {
         let n: i64 = self.series_type.strip_prefix("bo")?.parse().ok()?;
-        (n > 1).then_some(n / 2 + 1)
+        ((2..=15).contains(&n)).then_some(n / 2 + 1)
     }
 }
 
@@ -184,7 +184,7 @@ fn parse_team(team: &Value) -> TeamDraft {
 /// Collects `{prefix}N_id` / `{prefix}N_class` into a vector indexed by N.
 fn slots(team: &Value, prefix: &str) -> Vec<Option<&'static Hero>> {
     let mut out: Vec<Option<&'static Hero>> = Vec::new();
-    for n in 0.. {
+    for n in 0..if prefix == "pick" { 5 } else { 7 } {
         let id = team.get(format!("{prefix}{n}_id"));
         let class = team.get(format!("{prefix}{n}_class"));
         if id.is_none() && class.is_none() {

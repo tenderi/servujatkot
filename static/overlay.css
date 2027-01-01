@@ -75,3 +75,21 @@ body.control .players { display: grid; grid-template-columns: 1fr 1fr; gap: 16px
 body.control h3 { margin: 0; font-size: 1rem; }
 body.control ul { padding-left: 1.2em; }
 body.control form { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+
+body.control section, body.control details { margin: 20px 0; }
+body.control summary { cursor: pointer; font-size: 1.15rem; font-weight: 600; }
+body.control input, body.control button {
+  color: inherit; background: #222830; border: 1px solid #525b68;
+  border-radius: 4px; padding: 7px; font: inherit; box-sizing: border-box;
+}
+body.control button { cursor: pointer; background: #244568; border-color: #4672a4; }
+body.control button:hover { background: #345b85; }
+body.control .corrections fieldset { flex: 1 1 300px; min-width: 0; border: 1px solid #525b68; }
+body.control .corrections legend { text-transform: capitalize; }
+body.control .corrections label {
+  display: grid; grid-template-columns: 3.5em 1fr 1fr; gap: 5px;
+  margin: 5px 0; align-items: center;
+}
+body.control .corrections input { min-width: 0; }
+body.control .corrections input:only-child { grid-column: span 2; }
+body.control .corrections input:not(:placeholder-shown) { border-color: #81b9ff; }

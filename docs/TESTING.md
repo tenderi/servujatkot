@@ -1,31 +1,86 @@
-# Live testing loop
+# Testing servujatkot
 
-Dota runs on the dev machine, so a test session leaves everything readable on
-disk. Claude can pick it up afterwards and make fixes.
+## Automated browser checks
 
-## Before
+On Linux with Python 3, Chromium or Chrome and a matching ChromeDriver on
+PATH, run `cargo build --locked && python3 tests/browser.py`. The script starts
+isolated loopback processes, disables player lookups and saves 1920×1080
+screenshots in `target/`. Set `SHOW_ART=1` to allow external assets and
+`WAIT_FOR_STALE=1` to wait for the real feed timeout and recovery.
 
-1. Steam launch options: `-gamestateintegration -condebug`.
-2. Quit Dota, then run `servujatkot dota install` (see README).
-3. `servujatkot serve --record ~/servujatkot-session.jsonl`, and leave it running.
+## Without Dota
 
-## In the game
+Run the [CI checks](../AGENTS.md#verification-and-releases), then start a
+local server from the repository root with no GSI token or player lookups.
 
-Note anything that felt wrong. Then:
+```sh
+env -u SERVUJATKOT_TOKEN -u SERVUJATKOT_CONTROL_PASSWORD cargo run -- serve --bind 127.0.0.1:3000 --no-player-stats
+```
 
-1. Press **F11**. Try the camera, MOUSE4, SHIFT, SPACE and mouse-wheel zoom.
-2. Spectate a **Captains Mode** game from the draft onwards. Keep
-   http://127.0.0.1:3000/dota/draft open, in OBS or a browser.
-3. Press **F9**, then quit Dota (it saves its settings on exit).
+Check the [bar](http://127.0.0.1:3000/dota/draft/demo),
+[fullscreen scene](http://127.0.0.1:3000/dota/draft/full/demo) and
+[still version](http://127.0.0.1:3000/dota/draft/full/demo?still=1) at
+1920×1080. The demos use bundled picks, bans and player histories. Hero
+art missing from cache and the fullscreen font load over the network. Change a team name on
+[/control](http://127.0.0.1:3000/control) and reload a demo to see it.
 
-## After: what Claude reads
+For a live update, open the [bar](http://127.0.0.1:3000/dota/draft) and
+[fullscreen scene](http://127.0.0.1:3000/dota/draft/full) before posting
+the fixture from another terminal at the repo root.
 
-| Source | Answers |
-|---|---|
-| `servujatkot dota lint-log` (`console.log`) | Settings the client rejected, and errors from the cfgs |
-| `~/servujatkot-session.jsonl` | What GSI really sends: draft fields, bans, team names. Replaces `data/dota/sample_draft.json` |
-| `servujatkot dota uninstall --dry-run` | Whether F9 restored your settings (it lists anything still at casting values) |
-| headless Chromium on `/dota/draft` | The overlay, re-rendered from the captured payloads |
+```sh
+curl -fsS -H 'Content-Type: application/json' --data-binary @data/dota/sample_draft.json \
+  http://127.0.0.1:3000/gsi/dota
+```
 
-Claude can't see the game or OBS. Camera feel, key behaviour and overlay
-placement need your notes.
+Both views should update without a reload. Clear the override on the control
+page to restore the league name and tag. Repeat the POST and check that
+unchanged picks do not animate again. For headless Chromium screenshots use
+`--window-size=1920,1080 --virtual-time-budget=3000 --timeout=4000` to bound
+the wait on pages with open SSE connections. Stop the test server before
+starting a game session.
+
+## With Dota
+
+1. Build the release binary and follow the [install and Steam instructions](../README.md#quick-start).
+   Check the account in the plan. Use `-gamestateintegration -condebug`.
+2. From the repo root, start a fresh capture. Use the same token as the
+   installed GSI config if you configured one.
+
+   ```sh
+   target/release/servujatkot serve --record "target/release/session-$(date +%s).jsonl"
+   ```
+
+3. Start Dota and press **F11**. Try the camera, MOUSE4, SHIFT, SPACE and
+   mouse-wheel zoom. Note how the controls feel and where OBS places the bar.
+4. Spectate a Captains Mode draft through hero selection. Replays work.
+   Check packet counts and draft data on the control page. Compare bans,
+   timers and player names against the client, especially after the last pick.
+5. Press **F9**, quit Dota so it saves settings, then stop the server.
+6. Run `target/release/servujatkot dota lint-log` and verify that
+   `game/dota/console.log` contains `servujatkot: cast config loaded`.
+   A clean report alone cannot prove the cfg ran. Pass the same `--config`
+   if you installed custom TOML.
+7. Run `target/release/servujatkot dota uninstall --dry-run` to check for
+   differences. Confirm it read the expected userdata. See the
+   [restore limits](../README.md#your-settings-and-uninstalling).
+
+## Inspect a recording
+
+The recorder appends a JSON object with `t_ms` and `payload` on the first
+accepted packet, on game state, match ID, league, draft, roster or known
+hero assignment changes, and on the next packet after 30 seconds without a
+write. Changes to health alone do not trigger a write.
+It strips top-level `auth`. Names and account IDs remain private session data.
+
+To reproduce a frame, restart the token-free test server above and use
+`jq` to send just the payload. Replace the filename and line number as needed.
+
+```sh
+sed -n '1p' target/release/servujatkot-session.jsonl | jq -c '.payload' |
+  curl -fsS -H 'Content-Type: application/json' --data-binary @- \
+    http://127.0.0.1:3000/gsi/dota
+```
+
+Keep raw sessions out of git. For a regression test, extract only the
+necessary fields, sanitize identifying data and use a test token if needed.

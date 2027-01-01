@@ -37,5 +37,15 @@ function apply(root, html) {
 
 const root = document.getElementById("root");
 if (root && root.dataset.events) {
-  new EventSource(root.dataset.events).onmessage = (e) => apply(root, e.data);
+  const stream = new EventSource(root.dataset.events);
+  let disconnected;
+  stream.onerror = () => {
+    disconnected ??= setTimeout(() => { root.hidden = true; }, 30000);
+  };
+  stream.onmessage = (event) => {
+    clearTimeout(disconnected);
+    disconnected = undefined;
+    apply(root, event.data);
+    root.hidden = false;
+  };
 }

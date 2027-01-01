@@ -19,6 +19,7 @@ pub const CAST_FILE: &str = "servujatkot_cast.cfg";
 pub const PLAY_FILE: &str = "servujatkot_play.cfg";
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CastingConfig {
     #[serde(default)]
     pub meta: Meta,
@@ -33,12 +34,14 @@ pub struct CastingConfig {
 }
 
 #[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Meta {
     #[serde(default)]
     pub patch: String,
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Setting {
     pub key: String,
     pub cast: String,
@@ -52,6 +55,7 @@ pub struct Setting {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Bind {
     pub key: String,
     pub cast: String,
@@ -61,6 +65,7 @@ pub struct Bind {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Spot {
     pub name: String,
     #[serde(default)]
@@ -69,6 +74,7 @@ pub struct Spot {
 }
 
 #[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Extra {
     #[serde(default)]
     pub cast: String,
@@ -82,7 +88,49 @@ fn yes() -> bool {
 
 impl CastingConfig {
     pub fn parse(src: &str) -> Result<Self> {
-        toml::from_str(src).context("parsing casting config TOML")
+        let cfg: Self = toml::from_str(src).context("parsing casting config TOML")?;
+        let mut settings = BTreeSet::new();
+        for setting in &cfg.settings {
+            anyhow::ensure!(
+                !setting.key.is_empty()
+                    && setting
+                        .key
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || c == b'_'),
+                "invalid setting name {:?}",
+                setting.key
+            );
+            anyhow::ensure!(
+                settings.insert(setting.key.to_ascii_lowercase()),
+                "duplicate setting {}",
+                setting.key
+            );
+        }
+        cfg.validate_keys(&[])?;
+        Ok(cfg)
+    }
+
+    pub fn validate_keys(&self, switches: &[&str]) -> Result<()> {
+        let mut seen = BTreeSet::new();
+        for key in switches
+            .iter()
+            .copied()
+            .chain(self.binds.iter().map(|b| b.key.as_str()))
+            .chain(self.spot_keys())
+        {
+            anyhow::ensure!(
+                !key.is_empty()
+                    && key
+                        .bytes()
+                        .all(|c| c.is_ascii_graphic() && !matches!(c, b'"' | b';' | b'\\')),
+                "invalid bind key {key:?}"
+            );
+            anyhow::ensure!(
+                seen.insert(key.to_ascii_uppercase()),
+                "conflicting bind for {key}"
+            );
+        }
+        Ok(())
     }
 
     /// Settings never confirmed in a live client (empty `checked`).
@@ -139,17 +187,20 @@ impl CastingConfig {
     pub fn render_play(&self, snap: &Snapshot) -> String {
         let mut out = header(PLAY_FILE, &self.meta);
         out += "// Restores the values you had before servujatkot's first install.\n\n";
-        for s in self.settings.iter().filter(|s| s.enabled) {
-            let restore = match snap.convars.get(&s.key) {
-                Some(e) => e.restore.clone(),
-                None => s.play.clone(),
-            };
+        // Old settings remain restorable even if a subsequent TOML drops them.
+        let settings = self
+            .settings
+            .iter()
+            .filter(|s| s.enabled && !snap.convars.contains_key(&s.key))
+            .map(|s| (&s.key, &s.play))
+            .chain(snap.convars.iter().map(|(key, e)| (key, &e.restore)));
+        for (key, restore) in settings {
             match restore {
-                Some(v) => writeln!(out, "{} \"{v}\"", s.key),
+                Some(v) => writeln!(out, "{key} \"{v}\""),
                 None => writeln!(
                     out,
                     "// {}: no saved value and no `play` fallback; stays at the casting value",
-                    s.key
+                    key
                 ),
             }
             .ok();
@@ -161,11 +212,15 @@ impl CastingConfig {
             .iter()
             .map(|b| (b.key.as_str(), b.play.as_deref()))
             .chain(self.spot_keys().map(|k| (k, None)));
-        for (key, fallback) in binds {
-            let cmd = match snap.binds.get(&key.to_uppercase()) {
-                Some(c) => c.as_deref(),
-                None => fallback,
-            };
+        let binds = binds
+            .filter(|(key, _)| !snap.binds.contains_key(&key.to_uppercase()))
+            .chain(
+                snap.binds
+                    .iter()
+                    .filter(|(k, _)| !snap.switch_keys.contains(k))
+                    .map(|(key, cmd)| (key.as_str(), cmd.as_deref())),
+            );
+        for (key, cmd) in binds {
             match cmd {
                 Some(cmd) => writeln!(out, "bind \"{key}\" \"{cmd}\""),
                 None => writeln!(out, "unbind \"{key}\""),
@@ -242,6 +297,22 @@ pub fn lint_log(log: &str, keys: &BTreeSet<&str>) -> LintReport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_typos_and_collisions() {
+        for input in [
+            "settings = []",
+            "[[setting]]\nkey='fps_max'\ncast='0'\ncheked=''",
+            "[[setting]]\nkey='fps_max'\ncast='0'\n[[setting]]\nkey='FPS_MAX'\ncast='1'",
+            "[[bind]]\nkey='k'\ncast='test'\n[[spot]]\nname='rune'\nkey='K'\npos=[1.0,2.0]",
+        ] {
+            assert!(CastingConfig::parse(input).is_err());
+        }
+        let cfg = CastingConfig::parse(DEFAULT_TOML).unwrap();
+        for keys in [["F11", "f11"], ["space", "F8"], ["F11", ""], ["F9", "F1\n"]] {
+            assert!(cfg.validate_keys(&keys).is_err());
+        }
+    }
 
     #[test]
     fn default_config_parses_and_renders() {

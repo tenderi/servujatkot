@@ -1,4 +1,4 @@
-//! Finding the Dota 2 install (Linux Steam layouts) and writing our files
+//! Finding the Dota 2 install (Linux and Windows Steam layouts) and writing our files
 //! into it: the two console cfgs, the GSI cfg, and a marked block in
 //! `autoexec.cfg` that binds the switch keys.
 //!
@@ -20,9 +20,17 @@ const END: &str = "// <<< servujatkot";
 const BACKUP: &str = "autoexec.cfg.servujatkot-backup";
 const SNAPSHOT: &str = "servujatkot_snapshot.json";
 
-/// Steam roots to look in, most common first: native, the `~/.steam`
-/// symlinks, Flatpak and Snap.
+/// Steam roots to search. An explicit override isolates one Steam install.
 pub fn steam_roots(home: &Path) -> Vec<PathBuf> {
+    if let Some(root) = std::env::var_os("SERVUJATKOT_STEAM_DIR") {
+        return vec![root.into()];
+    }
+    let mut roots = linux_roots(home);
+    add_windows_roots(&mut roots);
+    roots
+}
+
+fn linux_roots(home: &Path) -> Vec<PathBuf> {
     [
         ".local/share/Steam",
         ".steam/steam",
@@ -33,6 +41,38 @@ pub fn steam_roots(home: &Path) -> Vec<PathBuf> {
     .iter()
     .map(|p| home.join(p))
     .collect()
+}
+
+#[cfg(not(windows))]
+fn add_windows_roots(_: &mut Vec<PathBuf>) {}
+
+#[cfg(windows)]
+fn add_windows_roots(roots: &mut Vec<PathBuf>) {
+    if let Ok(out) = windows_command("reg.exe")
+        .args(["query", r"HKCU\Software\Valve\Steam", "/v", "SteamPath"])
+        .output()
+        && out.status.success()
+        && let Some(path) = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .find_map(|line| line.split_once("REG_SZ").map(|(_, p)| p.trim().to_owned()))
+    {
+        roots.push(path.into());
+    }
+    for var in ["ProgramFiles(x86)", "ProgramFiles"] {
+        if let Some(base) = std::env::var_os(var) {
+            roots.push(PathBuf::from(base).join("Steam"));
+        }
+    }
+}
+
+pub fn home_dir() -> Option<PathBuf> {
+    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from)
+}
+
+#[cfg(windows)]
+fn windows_command(name: &str) -> std::process::Command {
+    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+    std::process::Command::new(PathBuf::from(root).join("System32").join(name))
 }
 
 static VDF_PATH: LazyLock<Regex> =
@@ -57,9 +97,9 @@ pub fn is_dota_dir(dir: &Path) -> bool {
 }
 
 /// Every distinct Dota 2 install reachable from the Steam roots under `home`.
-pub fn find_dota_dirs(home: &Path) -> Vec<PathBuf> {
+fn find_dota_dirs(roots: Vec<PathBuf>) -> Vec<PathBuf> {
     let mut found: Vec<PathBuf> = Vec::new();
-    for root in steam_roots(home) {
+    for root in roots {
         for lib in libraries(&root) {
             let dir = lib.join("steamapps/common/dota 2 beta");
             if !is_dota_dir(&dir) {
@@ -88,8 +128,8 @@ pub fn dota_dir_candidates(given: Option<PathBuf>) -> Result<Vec<PathBuf>> {
         }
         return Ok(vec![dir]);
     }
-    let home = std::env::var_os("HOME").context("HOME is not set")?;
-    let found = find_dota_dirs(Path::new(&home));
+    let home = home_dir().context("missing home directory")?;
+    let found = find_dota_dirs(steam_roots(&home));
     if found.is_empty() {
         bail!(
             "could not find Dota 2 in any Steam library under {}; pass --dota-dir",
@@ -191,29 +231,80 @@ pub struct Plan {
 }
 
 /// The real file behind `cfg/autoexec.cfg`. People often symlink it to a
-/// dotfiles repo; we edit the target in place so the link survives.
-fn autoexec_target(dota_dir: &Path) -> PathBuf {
+/// dotfiles repo. Resolve it first so replacing the file preserves the link.
+fn autoexec_target(dota_dir: &Path) -> Result<PathBuf> {
     let link = cfg_dir(dota_dir).join("autoexec.cfg");
-    link.canonicalize().unwrap_or(link)
+    let path = if link.is_symlink() {
+        link.canonicalize().context("resolving autoexec symlink")?
+    } else {
+        link
+    };
+    anyhow::ensure!(
+        !path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("vcfg")),
+        "refusing to edit a Steam settings file as autoexec"
+    );
+    Ok(path)
 }
 
 /// True if a `dota2` process is running. Dota saves its settings on exit,
 /// so reading or comparing them while it runs gives stale answers.
-pub fn dota_running() -> bool {
+#[cfg(windows)]
+pub fn dota_running() -> Result<bool> {
+    let out = windows_command("tasklist.exe")
+        .args(["/FI", "IMAGENAME eq dota2.exe", "/FO", "CSV", "/NH"])
+        .output()
+        .context("checking for dota2.exe")?;
+    anyhow::ensure!(
+        out.status.success(),
+        "tasklist could not check for dota2.exe"
+    );
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .to_ascii_lowercase()
+        .contains("\"dota2.exe\""))
+}
+
+#[cfg(not(windows))]
+pub fn dota_running() -> Result<bool> {
     let Ok(procs) = std::fs::read_dir("/proc") else {
-        return false;
+        return Ok(false);
     };
-    procs
+    Ok(procs
         .flatten()
-        .any(|p| std::fs::read_to_string(p.path().join("comm")).is_ok_and(|c| c.trim() == "dota2"))
+        .any(|p| std::fs::read_to_string(p.path().join("comm")).is_ok_and(|c| c.trim() == "dota2")))
 }
 
 fn load_snapshot(dota_dir: &Path) -> Result<Option<Snapshot>> {
     let text = read_if_exists(&cfg_dir(dota_dir).join(SNAPSHOT))?;
-    if text.is_empty() {
+    if text.is_empty() && !cfg_dir(dota_dir).join(SNAPSHOT).exists() {
         return Ok(None);
     }
     Snapshot::parse(&text).map(Some)
+}
+
+// Only use discovery for the initial snapshot. Never mix Steam accounts.
+fn account_dir<'a>(
+    snapshot: Option<&'a Snapshot>,
+    discovered: Option<&'a Path>,
+    force: bool,
+) -> Result<Option<&'a Path>> {
+    let Some(snap) = snapshot else {
+        return Ok(discovered);
+    };
+    let Some(dir) = snap.source.as_deref() else {
+        return Ok(None);
+    };
+    if !dir.join("user_convars_0_slot0.vcfg").is_file() {
+        if force {
+            return Ok(None);
+        }
+        bail!(
+            "original Steam settings missing at {}. Restore this account before continuing.",
+            dir.display()
+        );
+    }
+    Ok(Some(dir))
 }
 
 pub struct InstallOpts<'a> {
@@ -234,9 +325,21 @@ pub fn plan_install(
     let dir = cfg_dir(dota_dir);
     let mut plan = Plan::default();
 
+    config.validate_keys(&[o.cast_key, o.play_key])?;
+    anyhow::ensure!(
+        o.token
+            .is_none_or(|t| !t.trim().is_empty() && !t.contains(['"', '\r', '\n', '\\'])),
+        "invalid GSI token"
+    );
+    anyhow::ensure!(
+        !o.gsi_uri.contains(['"', '\r', '\n', '\\'])
+            && reqwest::Url::parse(o.gsi_uri).is_ok_and(|u| matches!(u.scheme(), "http" | "https")),
+        "invalid GSI URI"
+    );
     let existing = load_snapshot(dota_dir)?;
+    let saved_dir = account_dir(existing.as_ref(), saved_dir, false)?;
     let first_install = existing.is_none();
-    let mut snap = existing.unwrap_or_default();
+
     let saved = match saved_dir {
         Some(d) => {
             plan.reads.push(d.to_path_buf());
@@ -244,19 +347,21 @@ pub fn plan_install(
         }
         None => {
             plan.warnings.push(
-                "found no Dota settings under Steam userdata; F9 can only restore casting.toml's `play` values."
+                "no original Steam settings available. Play mode uses TOML convar fallbacks and unbinds keys without recorded values."
                     .into(),
             );
             Saved::default()
         }
     };
+    let source = saved_dir.map(Path::to_path_buf);
+    let mut snap = existing.unwrap_or_default();
     if first_install {
-        snap.source = saved_dir.map(Path::to_path_buf);
+        snap.source = source;
     }
-    for k in [o.cast_key, o.play_key] {
-        if !snap.switch_keys.iter().any(|s| s.eq_ignore_ascii_case(k)) {
-            snap.switch_keys.push(k.to_uppercase());
-        }
+    // Keep active switches first for uninstall instructions after a rebind.
+    for k in [o.play_key, o.cast_key] {
+        snap.switch_keys.retain(|old| !old.eq_ignore_ascii_case(k));
+        snap.switch_keys.insert(0, k.to_ascii_uppercase());
     }
     let unrestorable = snap.extend(config, &[o.cast_key, o.play_key], &saved);
     if !unrestorable.is_empty() {
@@ -292,7 +397,7 @@ pub fn plan_install(
         why: "game state integration",
     });
 
-    let autoexec = autoexec_target(dota_dir);
+    let autoexec = autoexec_target(dota_dir)?;
     let link = cfg_dir(dota_dir).join("autoexec.cfg");
     if autoexec != link {
         plan.warnings.push(format!(
@@ -342,6 +447,7 @@ pub fn plan_uninstall(dota_dir: &Path, saved_dir: Option<&Path>, force: bool) ->
     let mut plan = Plan::default();
     let snap = load_snapshot(dota_dir)?;
 
+    let saved_dir = account_dir(snap.as_ref(), saved_dir, force)?;
     if let (Some(snap), Some(saved_dir)) = (&snap, saved_dir) {
         plan.reads.push(saved_dir.to_path_buf());
         let switch: Vec<&str> = snap.switch_keys.iter().map(String::as_str).collect();
@@ -374,9 +480,9 @@ pub fn plan_uninstall(dota_dir: &Path, saved_dir: Option<&Path>, force: bool) ->
             "Dota keeps the switch keys bound until you change them. To put them back, run in the Dota console:\n  {}",
             cmds.join("; ")
         ));
-    } else if snap.is_none() {
+    } else {
         plan.warnings
-            .push("no snapshot found, so there is nothing to check your settings against.".into());
+            .push("missing snapshot or original Steam account. Cannot verify settings or restore switch keys.".into());
     }
 
     for p in [
@@ -393,7 +499,7 @@ pub fn plan_uninstall(dota_dir: &Path, saved_dir: Option<&Path>, force: bool) ->
     if let Some(gsi_dir) = gsi_path(dota_dir).parent() {
         plan.remove_empty_dirs.push(gsi_dir.to_path_buf());
     }
-    let autoexec = autoexec_target(dota_dir);
+    let autoexec = autoexec_target(dota_dir)?;
     if let Some(updated) = remove_block(&read_if_exists(&autoexec)?) {
         plan.writes.push(Write {
             path: autoexec,
@@ -435,24 +541,96 @@ impl Plan {
     }
 
     pub fn apply(&self) -> Result<()> {
-        for w in &self.writes {
-            if let Some(parent) = w.path.parent() {
-                std::fs::create_dir_all(parent)
-                    .with_context(|| format!("creating {}", parent.display()))?;
-            }
-            // In place, not write-and-rename: the target may be a symlink's.
-            std::fs::write(&w.path, &w.body)
-                .with_context(|| format!("writing {}", w.path.display()))?;
-        }
-        for p in &self.removes {
-            std::fs::remove_file(p).with_context(|| format!("removing {}", p.display()))?;
-        }
+        let changes = self
+            .writes
+            .iter()
+            .map(|w| (&w.path, Some(w.body.as_bytes())))
+            .chain(self.removes.iter().map(|p| (p, None)));
+        // Finish staging and backing up every file before changing the first.
+        let staged = changes
+            .map(|(path, body)| Change::stage(path, body))
+            .collect::<Result<Vec<_>>>()?;
+        commit(staged)?;
         for d in &self.remove_empty_dirs {
             // Fails if not empty or already gone; both are fine.
             let _ = std::fs::remove_dir(d);
         }
         Ok(())
     }
+}
+
+// Temporary files live beside the destination, including for a resolved
+// autoexec symlink. Each replacement is a same-filesystem rename.
+struct Change {
+    path: PathBuf,
+    replacement: Option<tempfile::NamedTempFile>,
+    original: Option<tempfile::NamedTempFile>,
+}
+
+impl Change {
+    fn stage(path: &Path, body: Option<&[u8]>) -> Result<Self> {
+        use std::{fs, io::Write};
+        let parent = path.parent().context("missing parent directory")?;
+        fs::create_dir_all(parent)?;
+        let stage_file = |bytes: &[u8]| -> Result<tempfile::NamedTempFile> {
+            let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+            tmp.write_all(bytes)?;
+            tmp.as_file().sync_all()?;
+            Ok(tmp)
+        };
+        let replacement = body.map(stage_file).transpose()?;
+        let original = match fs::symlink_metadata(path) {
+            Ok(meta) => {
+                anyhow::ensure!(
+                    meta.is_file(),
+                    "expected a regular file at {}",
+                    path.display()
+                );
+                let backup = stage_file(&fs::read(path)?)?;
+                for file in replacement.iter().chain(std::iter::once(&backup)) {
+                    file.as_file().set_permissions(meta.permissions())?;
+                }
+                Some(backup)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && body.is_some() => None,
+            Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+        };
+        Ok(Self {
+            path: path.to_owned(),
+            replacement,
+            original,
+        })
+    }
+}
+
+fn commit(mut changes: Vec<Change>) -> Result<()> {
+    for index in 0..changes.len() {
+        let change = &mut changes[index];
+        let result = match change.replacement.take() {
+            Some(file) => file.persist(&change.path).map(|_| ()).map_err(|e| e.error),
+            None => std::fs::remove_file(&change.path),
+        };
+        if let Err(e) = result {
+            let mut error = format!("updating {}: {e}", change.path.display());
+            for previous in changes[..index].iter_mut().rev() {
+                if let Some(backup) = previous.original.take() {
+                    if let Err(failure) = backup.persist(&previous.path) {
+                        let path = failure.file.into_temp_path().keep()?;
+                        error += &format!(
+                            "\nRestore {} from {}: {}",
+                            previous.path.display(),
+                            path.display(),
+                            failure.error
+                        );
+                    }
+                } else if let Err(e) = std::fs::remove_file(&previous.path) {
+                    error += &format!("\nFailed to roll back {}: {e}", previous.path.display());
+                }
+            }
+            bail!("{error}");
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -491,11 +669,12 @@ mod tests {
         .unwrap();
         let dota = fake_dota(&other);
         assert_eq!(
-            find_dota_dirs(home.path()),
+            find_dota_dirs(linux_roots(home.path())),
             vec![dota.canonicalize().unwrap()]
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn steam_symlink_is_not_a_second_install() {
         let home = tempfile::tempdir().unwrap();
@@ -503,7 +682,7 @@ mod tests {
         fake_dota(&root);
         std::fs::create_dir_all(home.path().join(".steam")).unwrap();
         std::os::unix::fs::symlink(&root, home.path().join(".steam/steam")).unwrap();
-        assert_eq!(find_dota_dirs(home.path()).len(), 1);
+        assert_eq!(find_dota_dirs(linux_roots(home.path())).len(), 1);
     }
 
     #[test]
@@ -531,6 +710,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn install_edits_symlinked_autoexec_in_place_and_uninstalls() {
         let tmp = tempfile::tempdir().unwrap();
@@ -625,5 +805,60 @@ mod tests {
         std::fs::write(saved.join("user_convars_0_slot0.vcfg"), convars("6000")).unwrap();
         let plan = plan_uninstall(&dota, Some(&saved), false).unwrap();
         assert!(plan.after[0].contains("unbind \"F11\""));
+    }
+
+    #[test]
+    fn failed_commit_restores_original_and_removes_new_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = tmp.path().join("autoexec.cfg");
+        let b = tmp.path().join("new.cfg");
+        let c = tmp.path().join("gone.cfg");
+        std::fs::write(&a, "original").unwrap();
+        std::fs::write(&c, "gone").unwrap();
+        let changes = vec![
+            Change::stage(&a, Some(b"edit")).unwrap(),
+            Change::stage(&b, Some(b"new")).unwrap(),
+            Change::stage(&c, None).unwrap(),
+        ];
+        std::fs::remove_file(c).unwrap();
+        assert!(commit(changes).is_err());
+        assert_eq!(std::fs::read_to_string(a).unwrap(), "original");
+        assert!(!b.exists());
+    }
+
+    #[test]
+    fn reinstall_keeps_original_account_and_retired_settings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dota = fake_dota(tmp.path());
+        let original = tmp.path().join("one");
+        let other = tmp.path().join("two");
+        for d in [&original, &other] {
+            std::fs::create_dir_all(d).unwrap();
+            std::fs::write(d.join("user_convars_0_slot0.vcfg"), "\"fps_max\" \"333\"").unwrap();
+        }
+        let config = CastingConfig::parse(cfg::DEFAULT_TOML).unwrap();
+        plan_install(&dota, Some(&original), &config, &opts())
+            .unwrap()
+            .apply()
+            .unwrap();
+        let settings = original.join("user_convars_0_slot0.vcfg");
+        std::fs::write(&settings, "\"fps_max\" \"0\"").unwrap();
+        assert!(plan_uninstall(&dota, Some(&other), false).is_err());
+        let plan = plan_install(
+            &dota,
+            Some(&other),
+            &CastingConfig::parse("").unwrap(),
+            &opts(),
+        )
+        .unwrap();
+        assert_eq!(plan.reads, vec![original]);
+        plan.apply().unwrap();
+        let play = std::fs::read_to_string(cfg_dir(&dota).join(cfg::PLAY_FILE)).unwrap();
+        assert!(play.contains("fps_max \"333\""));
+        assert!(play.contains("unbind \"SPACE\""));
+        assert!(!play.contains("unbind \"F11\""));
+        std::fs::remove_file(settings).unwrap();
+        assert!(plan_uninstall(&dota, Some(&other), false).is_err());
+        assert!(plan_install(&dota, Some(&other), &config, &opts()).is_err());
     }
 }
