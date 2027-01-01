@@ -135,6 +135,19 @@ pub fn parse_hero_stats(json: &str) -> Result<HeroStats> {
         .collect())
 }
 
+/// A full hero list is some tens of kilobytes.
+const MAX_BODY: usize = 1024 * 1024;
+
+/// The response body as text, unless it is longer than `max` bytes.
+async fn limited_text(mut response: reqwest::Response, max: usize) -> Result<String> {
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        anyhow::ensure!(body.len() + chunk.len() <= max, "response too large");
+        body.extend_from_slice(&chunk);
+    }
+    String::from_utf8(body).context("response is not UTF-8")
+}
+
 /// Fetch public hero histories, sharing a concurrency limit across matches.
 #[derive(Clone)]
 pub struct OpenDota {
@@ -181,14 +194,8 @@ impl OpenDota {
         if self.days > 0 {
             url += &format!("?date={}", self.days);
         }
-        let body = self
-            .client
-            .get(&url)
-            .send()
-            .await?
-            .error_for_status()?
-            .text()
-            .await?;
+        let response = self.client.get(&url).send().await?.error_for_status()?;
+        let body = limited_text(response, MAX_BODY).await?;
         let stats = parse_hero_stats(&body)?;
         if let Some(path) = cache
             && let Err(e) = crate::cache::save(path, body.into_bytes()).await
@@ -396,6 +403,17 @@ mod tests {
         };
         let none = |_| None;
         assert_eq!(picked_by(&team, &draft, &none), vec![None]);
+    }
+
+    #[tokio::test]
+    async fn an_oversized_response_is_refused() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let routes = axum::Router::new().route("/", axum::routing::get(|| async { "12345" }));
+        tokio::spawn(async move { axum::serve(listener, routes).await });
+        let get = || async { reqwest::get(&url).await.unwrap() };
+        assert_eq!(limited_text(get().await, 5).await.unwrap(), "12345");
+        assert!(limited_text(get().await, 4).await.is_err());
     }
 
     #[tokio::test]
