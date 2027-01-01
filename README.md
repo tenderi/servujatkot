@@ -269,4 +269,12 @@ with `servujatkot-linux-x86_64` (musl) and `servujatkot-windows-x86_64.exe`
 `servujatkot` on your PATH. Running `gh workflow run release.yml --ref main`
 produces workflow artifacts only, retained for 14 days.
 
+Releases after v0.1.0 also carry a build provenance attestation. With the
+[GitHub CLI](https://cli.github.com), check that a download was built by this
+repository's release workflow:
+
+```sh
+gh attestation verify servujatkot-linux-x86_64 --repo tenderi/servujatkot
+```
+
 Hero data comes from [odota/dotaconstants](https://github.com/odota/dotaconstants) (MIT); see `data/dota/NOTICE`.
