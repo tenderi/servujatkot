@@ -39,6 +39,10 @@ const SAMPLE_PLAYER_HEROES: &str = include_str!("../data/dota/sample_player_hero
 
 /// A failed lookup is retried after this long.
 const RETRY_AFTER: Duration = Duration::from_secs(60);
+/// Histories kept in memory; far more than the players of one event.
+const MAX_PLAYERS: usize = 500;
+/// Lookups running or queued: the players of two matches.
+const MAX_PENDING: usize = 20;
 
 enum Lookup {
     Pending,
@@ -217,16 +221,8 @@ impl App {
         let Some(roster) = players::parse_roster(payload) else {
             return;
         };
-        let mut stats = self.stats.lock().expect("stats lock");
-        for p in roster.all().filter(|p| p.account_id != 0) {
-            let delay = match stats.get(&p.account_id) {
-                None => RETRY_AFTER,
-                Some(Lookup::Failed { retry_at, delay }) if Instant::now() >= *retry_at => {
-                    (*delay * 2).min(Duration::from_secs(900))
-                }
-                _ => continue,
-            };
-            stats.insert(p.account_id, Lookup::Pending);
+        let due = claim_lookups(&mut self.stats.lock().expect("stats lock"), &roster);
+        for (p, delay) in due {
             let (app, od, id, name) = (self.clone(), od.clone(), p.account_id, p.name.clone());
             tokio::spawn(async move {
                 let result = match od.hero_stats(id).await {
@@ -249,6 +245,42 @@ impl App {
             });
         }
     }
+}
+
+/// Marks the players in `roster` that need a lookup now as pending, and returns
+/// each with the delay before a retry should it fail. Players left out because
+/// too many lookups are pending get their turn on a later packet.
+fn claim_lookups<'a>(
+    stats: &mut Stats,
+    roster: &'a players::Roster,
+) -> Vec<(&'a players::Player, Duration)> {
+    let mut pending = stats
+        .values()
+        .filter(|l| matches!(l, Lookup::Pending))
+        .count();
+    let mut due = Vec::new();
+    for p in roster.all().filter(|p| p.account_id != 0) {
+        if pending >= MAX_PENDING {
+            break;
+        }
+        let delay = match stats.get(&p.account_id) {
+            None => RETRY_AFTER,
+            Some(Lookup::Failed { retry_at, delay }) if Instant::now() >= *retry_at => {
+                (*delay * 2).min(Duration::from_secs(900))
+            }
+            _ => continue,
+        };
+        if stats.len() >= MAX_PLAYERS && !stats.contains_key(&p.account_id) {
+            // Forget finished lookups of players who are not in this match.
+            stats.retain(|id, l| {
+                matches!(l, Lookup::Pending) || roster.all().any(|p| p.account_id == *id)
+            });
+        }
+        stats.insert(p.account_id, Lookup::Pending);
+        pending += 1;
+        due.push((p, delay));
+    }
+    due
 }
 
 /// Browser Basic auth is independent of the GSI token. OBS URLs remain public.
@@ -606,6 +638,37 @@ mod tests {
             .header("content-type", "application/json")
             .body(Body::from(body.to_string()))
             .unwrap()
+    }
+
+    fn roster(ids: impl Iterator<Item = u64>) -> players::Roster {
+        players::Roster {
+            radiant: ids
+                .map(|account_id| players::Player {
+                    account_id,
+                    name: "p".into(),
+                    hero: None,
+                })
+                .collect(),
+            dire: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn lookups_and_remembered_players_are_bounded() {
+        let mut stats = Stats::new();
+        let many = roster(1..100);
+        assert_eq!(claim_lookups(&mut stats, &many).len(), MAX_PENDING);
+        assert!(claim_lookups(&mut stats, &many).is_empty());
+        assert_eq!(stats.len(), MAX_PENDING);
+
+        for id in 0..10 * MAX_PLAYERS as u64 {
+            let one = roster(std::iter::once(1000 + id));
+            assert!(claim_lookups(&mut stats, &one).len() <= 1);
+            for lookup in stats.values_mut() {
+                *lookup = Lookup::Found(Arc::default());
+            }
+            assert!(stats.len() <= MAX_PLAYERS);
+        }
     }
 
     #[tokio::test]
