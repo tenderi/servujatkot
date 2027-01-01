@@ -173,7 +173,9 @@ async fn main() -> Result<()> {
             let app = server::App::new(token, recorder, opendota);
             app.set_style(dota::broadcast::Style { theme, lang }).await;
             let routes = guard::protect(server::router(app, auth), hosts);
-            axum::serve(listener, routes).await?;
+            // The peer address is what wrong passwords are counted by.
+            let service = routes.into_make_service_with_connect_info::<SocketAddr>();
+            axum::serve(listener, service).await?;
         }
         Cmd::Dota { cmd } => dota_cmd(cmd).await?,
     }

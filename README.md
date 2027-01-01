@@ -217,6 +217,10 @@ with its LAN address.
    password. This also protects team edits, corrections, reset and the state API.
 
 OBS pages need no login. Restrict access to the participating machines.
+The server keeps at most 128 live overlay connections; further pages retry
+until one closes. After 20 wrong passwords from one address within a minute,
+the control page and state API answer that address with HTTP 429 until the
+minute is over.
 The server uses plain HTTP, including for browser Basic authentication.
 Keep it off public networks.
 
