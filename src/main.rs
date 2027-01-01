@@ -1,5 +1,6 @@
 mod cache;
 mod dota;
+mod guard;
 mod record;
 mod server;
 
@@ -48,6 +49,11 @@ enum Cmd {
         /// Count only players' games from the last N days (0 = all time).
         #[arg(long, default_value_t = 0)]
         player_days: u32,
+        /// Also answer to this host name or address (no port). Repeat or
+        /// separate with commas. localhost, 127.0.0.1, [::1] and the bind
+        /// address always work.
+        #[arg(long, env = "SERVUJATKOT_ALLOWED_HOSTS", value_delimiter = ',')]
+        allow_host: Vec<String>,
     },
     /// Dota 2 tools.
     Dota {
@@ -145,7 +151,9 @@ async fn main() -> Result<()> {
             record,
             no_player_stats,
             player_days,
+            allow_host,
         } => {
+            let hosts = guard::Hosts::new(bind.ip(), &allow_host)?;
             let password = std::env::var("SERVUJATKOT_CONTROL_PASSWORD").ok();
             let auth = server::operator_auth(bind.ip(), token.as_deref(), password.as_deref())?;
             let recorder = record.as_deref().map(record::Recorder::open).transpose()?;
@@ -164,7 +172,8 @@ async fn main() -> Result<()> {
                 .transpose()?;
             let app = server::App::new(token, recorder, opendota);
             app.set_style(dota::broadcast::Style { theme, lang }).await;
-            axum::serve(listener, server::router(app, auth)).await?;
+            let routes = guard::protect(server::router(app, auth), hosts);
+            axum::serve(listener, routes).await?;
         }
         Cmd::Dota { cmd } => dota_cmd(cmd).await?,
     }
