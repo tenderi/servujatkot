@@ -1,5 +1,6 @@
 //! Slot overrides are presentation state only. Never edit the feed or recordings.
 use crate::dota::{
+    broadcast::Lang,
     gsi::{Draft, TeamDraft},
     heroes,
     players::{PickedBy, Player},
@@ -25,7 +26,7 @@ fn hero(name: &str) -> Option<&'static heroes::Hero> {
 }
 
 impl Corrections {
-    pub fn parse(fields: &HashMap<String, String>) -> Result<Self, String> {
+    pub fn parse(fields: &HashMap<String, String>, l: Lang) -> Result<Self, String> {
         let mut out = Self::default();
         for (prefix, side) in [("radiant", &mut out.radiant), ("dire", &mut out.dire)] {
             for (kind, slots) in [
@@ -40,13 +41,20 @@ impl Corrections {
                     };
                     let value = value.trim();
                     if value.len() > 128 {
-                        return Err(format!("Too long: {key}"));
+                        return Err(format!("{} {key}", l.t("Too long", "Liian pitkä")));
                     }
                     if kind != "player"
                         && !value.is_empty()
                         && value != "-"
                         && hero(value).is_none()
                     {
+                        if l == Lang::Fi {
+                            return Err(format!(
+                                "Tuntematon sankari · {prefix} · {} {} · {value}",
+                                if kind == "pick" { "valinta" } else { "bänni" },
+                                i + 1
+                            ));
+                        }
                         return Err(format!(
                             "Unknown hero in {prefix} {kind} {}: {value}",
                             i + 1
@@ -81,11 +89,11 @@ impl Corrections {
         }
     }
 
-    pub fn form(&self) -> Markup {
+    pub fn form(&self, l: Lang) -> Markup {
         html! {
             details {
-                summary { "Correct picks, bans and players" }
-                p { "Blank follows Dota. Enter a hyphen (-) to hide a slot or player. Changes stay until cleared or reset." }
+                summary { (l.t("Correct picks, bans and players","Korjaa valintoja, bännejä ja pelaajia")) }
+                p { (l.t("Blank follows Dota. Enter a hyphen (-) to hide a slot or player. Changes stay until cleared or reset.","Tyhjä kenttä seuraa peliä. Viiva (-) piilottaa sankarin tai pelaajan. Korjaukset säilyvät nollaukseen asti.")) }
                 datalist id="heroes" {
                     @for h in heroes::all() {option value=(h.name) {}}
                 }
@@ -94,19 +102,19 @@ impl Corrections {
                         fieldset {
                             legend { (prefix) }
                             @for (i,pick) in side.picks.iter().enumerate() {
-                                label { "Pick " (i+1)
-                                    input list="heroes" name=(format!("{prefix}_pick_{i}")) value=(pick) placeholder="Hero" maxlength="64";
-                                    input aria-label=(format!("{prefix} player {}",i+1)) name=(format!("{prefix}_player_{i}")) value=(side.names[i]) placeholder="Player" maxlength="32";
+                                label { (l.t("Pick ","Valinta ")) (i+1)
+                                    input list="heroes" name=(format!("{prefix}_pick_{i}")) value=(pick) placeholder=(l.t("Hero","Sankari")) maxlength="64";
+                                    input aria-label=(format!("{prefix} {} {}",l.t("player","pelaaja"),i+1)) name=(format!("{prefix}_player_{i}")) value=(side.names[i]) placeholder=(l.t("Player","Pelaaja")) maxlength="32";
                                 }
                             }
                             @for (i,ban) in side.bans.iter().enumerate() {
-                                label { "Ban " (i+1)
-                                    input list="heroes" name=(format!("{prefix}_ban_{i}")) value=(ban) placeholder="Hero" maxlength="64";
+                                label { (l.t("Ban ","Bänni ")) (i+1)
+                                    input list="heroes" name=(format!("{prefix}_ban_{i}")) value=(ban) placeholder=(l.t("Hero","Sankari")) maxlength="64";
                                 }
                             }
                         }
                     }
-                    button { "Apply corrections" }
+                    button { (l.t("Apply corrections","Tallenna korjaukset")) }
                 }
             }
         }

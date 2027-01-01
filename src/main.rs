@@ -28,6 +28,12 @@ enum Cmd {
     /// Run the GSI receiver and overlay server.
     /// LAN binds require a token and a separate SERVUJATKOT_CONTROL_PASSWORD (user operator).
     Serve {
+        /// Default OBS theme. Change it live on /control.
+        #[arg(long, value_enum, default_value = "classic", env = "SERVUJATKOT_THEME")]
+        theme: dota::broadcast::Theme,
+        /// Language for all broadcast scenes and the operator console.
+        #[arg(long, value_enum, default_value = "en", env = "SERVUJATKOT_LANG")]
+        lang: dota::broadcast::Lang,
         #[arg(long, default_value = "127.0.0.1:3000", env = "SERVUJATKOT_BIND")]
         bind: SocketAddr,
         /// Require this token in GSI posts (must match `dota install --token`).
@@ -132,6 +138,8 @@ async fn main() -> Result<()> {
 
     match Cli::parse().cmd {
         Cmd::Serve {
+            theme,
+            lang,
             bind,
             token,
             record,
@@ -155,6 +163,7 @@ async fn main() -> Result<()> {
                 .then(|| dota::players::OpenDota::new(player_days))
                 .transpose()?;
             let app = server::App::new(token, recorder, opendota);
+            app.set_style(dota::broadcast::Style { theme, lang }).await;
             axum::serve(listener, server::router(app, auth)).await?;
         }
         Cmd::Dota { cmd } => dota_cmd(cmd).await?,

@@ -104,6 +104,38 @@ def exercise(server, driver):
             wait(lambda: js("return !!document.querySelector('[data-hero=axe]')"))
         js("fetch('/control/reset',{method:'POST'})")
         wait(lambda: js("return !!document.querySelector('.full.idle')"))
+        visit("/control")
+        js("""const style=document.querySelector('form[action="/control/style"]');
+            style.elements.theme.value='nordic-beer';
+            style.elements.lang.value='fi'; style.requestSubmit()""")
+        wait(lambda: js("return document.documentElement.lang === 'fi'"))
+        js("""const form=document.querySelector('.series-form');
+            form.elements.event.value='Sauna LAN';
+            form.elements.radiant_wins.value='2';
+            form.elements.best_of.value='3';
+            form.elements.winner.value='radiant';
+            form.elements.radiant_players.value='Huurre, Pilsneri';
+            form.requestSubmit()""")
+        wait(lambda: js("return document.querySelector('.series-form output').value==='Tallennettu'"))
+        js("document.querySelector('[value=intro]').click()")
+        wait(lambda: js("return document.querySelector('.switcher output').value==='Tallennettu'"))
+        screenshot("control-fi")
+        visit("/dota/program")
+        assert js("return document.body.innerText.includes('Huurre')")
+        js("""fetch('/control/scene',{method:'POST',body:new URLSearchParams({scene:'victory'})})""")
+        wait(lambda: js("return !!document.querySelector('.victory .result')"))
+        assert js("return document.querySelector('.result h1').textContent==='Radiant'")
+        js("""fetch('/control/style',{method:'POST',body:new URLSearchParams({theme:'classic',lang:'en'})})""")
+        wait(lambda: js("return document.documentElement.lang==='en' && !!document.querySelector('.classic .victory')"))
+        assert js("return document.querySelector('.result .ribbon').textContent==='Winners'")
+        js("""fetch('/control/scene',{method:'POST',body:new URLSearchParams({scene:'game'})})""")
+        wait(lambda: js("return !!document.querySelector('.broadcast[data-scene=game]:empty')"))
+        for scene in ["starting","intro","draft/full","draft","spotlight","scoreboard","break","victory"]:
+            visit(f"/dota/{scene}/demo?theme=nordic-beer&lang=fi&still=1")
+            assert js("return !!document.querySelector('.nordic-beer[lang=fi]')")
+            if os.getenv("SHOW_ART"):
+                screenshot("fi-" + scene.replace("/", "-"))
+        print("Nordic Beer, Finnish language, program switching and eight views passed")
         print("Control refresh, demos, live updates, corrections and reset passed")
     finally:
         request(endpoint, method="DELETE")

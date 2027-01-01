@@ -1,7 +1,10 @@
 //! HTTP server: receives Game State Integration POSTs and serves the overlays
 //! (OBS browser sources) and a control page for the operator.
 
+mod console;
 mod corrections;
+mod scenes;
+use crate::dota::broadcast::{Lang, Show, Style, Talent};
 use corrections::Corrections;
 use std::collections::HashMap;
 use std::convert::Infallible;
@@ -80,6 +83,7 @@ const STALE: Duration = Duration::from_secs(30);
 
 #[derive(Default)]
 struct Live {
+    show: Show,
     corrections: Corrections,
     cached_frame: OnceLock<(Option<gsi::Draft>, MatchInfo)>,
     payload: Option<Value>,
@@ -115,7 +119,10 @@ impl Live {
                 players::picked_by(players, draft, &found(stats))
             })
         };
-        let team = |manual: &Option<String>,
+        let series = &self.show.series;
+        let team = |players: Vec<Talent>,
+                    score: Option<u8>,
+                    manual: &Option<String>,
                     side: Option<&gsi::LeagueTeam>,
                     fallback: &str,
                     picked_by: Vec<Option<players::PickedBy>>| {
@@ -124,40 +131,69 @@ impl Live {
                 .or_else(|| side.map(|t| t.name.clone()).filter(|n| !n.is_empty()))
                 .unwrap_or_else(|| fallback.to_string());
             TeamInfo {
+                players,
                 name,
                 // A tag only makes sense with the league's own name.
                 tag: match (manual, side) {
                     (None, Some(t)) => t.tag.clone(),
                     _ => String::new(),
                 },
-                wins: side.map_or(0, |t| t.series_wins),
+                wins: score
+                    .map(i64::from)
+                    .unwrap_or_else(|| side.map_or(0, |t| t.series_wins)),
                 picked_by,
             }
         };
+        let winner = match self
+            .payload
+            .as_ref()
+            .and_then(|p| p.pointer("/map/win_team"))
+            .and_then(Value::as_str)
+        {
+            Some("radiant") => Some(gsi::Side::Radiant),
+            Some("dire") => Some(gsi::Side::Dire),
+            _ => None,
+        };
         let info = MatchInfo {
+            winner,
             radiant: team(
+                Talent::lineup(&series.radiant_players, &roster.radiant, found(stats)),
+                series.radiant,
                 &self.radiant_name,
                 league.as_ref().map(|l| &l.radiant),
                 "Radiant",
                 picked_by(gsi::Side::Radiant),
             ),
             dire: team(
+                Talent::lineup(&series.dire_players, &roster.dire, found(stats)),
+                series.dire,
                 &self.dire_name,
                 league.as_ref().map(|l| &l.dire),
                 "Dire",
                 picked_by(gsi::Side::Dire),
             ),
-            event: league
-                .as_ref()
-                .map(|l| l.name.clone())
-                .filter(|n| !n.is_empty()),
-            wins_needed: league.as_ref().and_then(gsi::League::wins_needed),
+            event: if !series.event.trim().is_empty() {
+                Some(series.event.clone())
+            } else {
+                league
+                    .as_ref()
+                    .map(|l| l.name.clone())
+                    .filter(|n| !n.is_empty())
+            },
+            wins_needed: series
+                .best_of
+                .map(|n| i64::from(n / 2 + 1))
+                .or_else(|| league.as_ref().and_then(gsi::League::wins_needed)),
         };
         (draft, info)
     }
 }
 
 impl App {
+    pub async fn set_style(&self, style: Style) {
+        self.live.write().await.show.style = style;
+        let _ = self.changed.send(());
+    }
     pub fn new(
         token: Option<String>,
         recorder: Option<Recorder>,
@@ -273,6 +309,7 @@ async fn operator(
 
 pub fn router(app: Arc<App>, auth: Option<String>) -> Router {
     let controls = Router::new()
+        .merge(console::routes())
         .route("/control", get(control))
         .route("/control/teams", post(set_teams))
         .route("/control/reset", post(reset))
@@ -284,17 +321,7 @@ pub fn router(app: Arc<App>, auth: Option<String>) -> Router {
         .route("/", get(|| async { Redirect::to("/control") }))
         .route("/gsi/dota", post(gsi_dota))
         .route("/assets/{kind}/{file}", get(crate::cache::asset))
-        .route("/dota/draft", get(|s| draft_page(s, View::Bar)))
-        .route("/dota/draft/demo", get(|s| draft_demo(s, View::Bar)))
-        .route(
-            "/dota/draft/full",
-            get(|s, Query(q): Query<FullQuery>| draft_page(s, q.view())),
-        )
-        .route(
-            "/dota/draft/full/demo",
-            get(|s, Query(q): Query<FullQuery>| draft_demo(s, q.view())),
-        )
-        .route("/dota/draft/events", get(draft_events))
+        .merge(scenes::routes())
         .route(
             "/static/control.js",
             get(|| static_file("text/javascript", include_str!("../static/control.js"))),
@@ -354,115 +381,6 @@ async fn gsi_dota(State(app): State<Arc<App>>, Json(mut payload): Json<Value>) -
     StatusCode::OK
 }
 
-#[derive(Deserialize, Default)]
-struct FullQuery {
-    /// Any value: PNG stills instead of animated hero renders.
-    still: Option<String>,
-}
-
-impl FullQuery {
-    fn view(&self) -> View {
-        View::Full {
-            still: self.still.is_some(),
-        }
-    }
-}
-
-#[derive(Deserialize, Default)]
-struct EventsQuery {
-    view: Option<String>,
-    still: Option<String>,
-}
-
-impl EventsQuery {
-    fn view(&self) -> View {
-        match self.view.as_deref() {
-            Some("full") => FullQuery {
-                still: self.still.clone(),
-            }
-            .view(),
-            _ => View::Bar,
-        }
-    }
-}
-
-fn events_url(view: View) -> &'static str {
-    match view {
-        View::Bar => "/dota/draft/events",
-        View::Full { still: false } => "/dota/draft/events?view=full",
-        View::Full { still: true } => "/dota/draft/events?view=full&still=1",
-    }
-}
-
-async fn render_draft(app: &App, view: View) -> Markup {
-    let live = app.live.read().await;
-    let (draft, info) = live
-        .cached_frame
-        .get_or_init(|| live.frame(&app.stats.lock().expect("stats lock")));
-    view.render(if live.stale() { None } else { draft.as_ref() }, info)
-}
-
-async fn draft_page(State(app): State<Arc<App>>, view: View) -> Markup {
-    overlay::page(
-        "Draft",
-        view,
-        Some(events_url(view)),
-        render_draft(&app, view).await,
-    )
-}
-
-/// The draft overlay filled from the bundled sample, for lining up OBS
-/// without a live game. Team names typed on /control still apply. Player
-/// stats come from the bundled snapshot, so the demo works offline.
-async fn draft_demo(State(app): State<Arc<App>>, view: View) -> Markup {
-    let payload: Value = serde_json::from_str(SAMPLE_DRAFT).expect("sample draft is valid JSON");
-    let live = app.live.read().await;
-    let demo = Live {
-        payload: Some(payload),
-        radiant_name: live.radiant_name.clone(),
-        dire_name: live.dire_name.clone(),
-        ..Live::default()
-    };
-    let (draft, info) = demo.frame(&sample_stats());
-    overlay::page(
-        "Draft (demo)",
-        view,
-        None,
-        view.render(draft.as_ref(), &info),
-    )
-}
-
-async fn draft_events(
-    State(app): State<Arc<App>>,
-    Query(q): Query<EventsQuery>,
-) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
-    let view = q.view();
-    // Render once on connect, then on every change. A lagged receiver only
-    // means we skipped intermediate states; rendering the latest is enough.
-    // GSI posts several times a second; most change nothing visible, so a
-    // fragment identical to the last one sent is dropped.
-    let changes = BroadcastStream::new(app.changed.subscribe()).map(|_| ());
-    // Wake even when GSI stops entirely so the last timer cannot freeze on air.
-    let clock =
-        tokio_stream::wrappers::IntervalStream::new(tokio::time::interval(Duration::from_secs(1)))
-            .map(|_| ());
-    let ticks = stream::select(clock, changes);
-    let rendered = ticks.then(move |()| {
-        let app = app.clone();
-        async move { render_draft(&app, view).await.into_string() }
-    });
-    let events = rendered
-        .scan(String::new(), |last, html| {
-            let fresh = *last != html;
-            if fresh {
-                last.clone_from(&html);
-            }
-            futures::future::ready(Some(fresh.then_some(html)))
-        })
-        .filter_map(|html| async move { html.map(|h| Ok(Event::default().data(h))) });
-    Sse::new(events).keep_alive(KeepAlive::default())
-}
-
 async fn raw_state(State(app): State<Arc<App>>) -> Json<Value> {
     Json(app.live.read().await.payload.clone().unwrap_or(Value::Null))
 }
@@ -485,7 +403,10 @@ async fn set_teams(State(app): State<Arc<App>>, Form(t): Form<Teams>) -> Redirec
 }
 
 async fn reset(State(app): State<Arc<App>>) -> Redirect {
-    *app.live.write().await = Live::default();
+    let mut live = app.live.write().await;
+    let style = live.show.style;
+    *live = Live::default();
+    live.show.style = style;
     let _ = app.changed.send(());
     Redirect::to("/control")
 }
@@ -494,8 +415,9 @@ async fn correct(
     State(app): State<Arc<App>>,
     Form(fields): Form<HashMap<String, String>>,
 ) -> Result<Redirect, (StatusCode, String)> {
-    let corrections = Corrections::parse(&fields).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
     let mut live = app.live.write().await;
+    let corrections = Corrections::parse(&fields, live.show.style.lang)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
     live.corrections = corrections;
     live.cached_frame.take();
     let _ = app.changed.send(());
@@ -504,26 +426,60 @@ async fn correct(
 
 async fn control(State(app): State<Arc<App>>) -> Markup {
     let live = app.live.read().await;
+    let l = live.show.style.lang;
+    let (_, info) = live
+        .cached_frame
+        .get_or_init(|| live.frame(&app.stats.lock().expect("stats lock")));
     let age = live.received.map(|t| t.elapsed());
     let state = live
         .payload
         .as_ref()
         .and_then(gsi::game_state)
         .unwrap_or("-");
+    let state = if l == Lang::Fi {
+        match state.strip_prefix("DOTA_GAMERULES_STATE_").unwrap_or(state) {
+            "INIT" => "Alustus",
+            "WAIT_FOR_PLAYERS_TO_LOAD" => "Odotetaan pelaajia",
+            "HERO_SELECTION" => "Sankarivalinnat",
+            "STRATEGY_TIME" => "Taktiikkavaihe",
+            "TEAM_SHOWCASE" => "Joukkue-esittely",
+            "PRE_GAME" => "Ennen peliä",
+            "GAME_IN_PROGRESS" => "Peli käynnissä",
+            "POST_GAME" => "Peli päättynyt",
+            "DISCONNECT" => "Yhteys katkennut",
+            _ => state,
+        }
+    } else {
+        state
+    };
     let has_draft = live.payload.as_ref().and_then(gsi::parse_draft).is_some();
     let league = live.payload.as_ref().and_then(gsi::parse_league);
     let roster = live.payload.as_ref().and_then(players::parse_roster);
     let stats = app.stats.lock().expect("stats lock");
     let player_status = |id: u64| -> (String, bool) {
         if app.opendota.is_none() {
-            return ("lookups off".into(), false);
+            return (l.t("lookups off", "haut pois käytöstä").into(), false);
         }
         match stats.get(&id) {
-            _ if id == 0 => ("no account".into(), true),
-            None | Some(Lookup::Pending) => ("looking up…".into(), false),
-            Some(Lookup::Found(s)) if s.is_empty() => ("no public match data".into(), true),
-            Some(Lookup::Found(s)) => (format!("{} heroes played", s.len()), false),
-            Some(Lookup::Failed { .. }) => ("lookup failed, retrying".into(), true),
+            _ if id == 0 => (l.t("no account", "ei tilitietoa").into(), true),
+            None | Some(Lookup::Pending) => (l.t("looking up…", "haetaan…").into(), false),
+            Some(Lookup::Found(s)) if s.is_empty() => (
+                l.t("no public match data", "ei julkista otteluhistoriaa")
+                    .into(),
+                true,
+            ),
+            Some(Lookup::Found(s)) => (
+                format!("{} {}", s.len(), l.t("heroes played", "pelattua sankaria")),
+                false,
+            ),
+            Some(Lookup::Failed { .. }) => (
+                l.t(
+                    "lookup failed, retrying",
+                    "haku epäonnistui, yritetään uudelleen",
+                )
+                .into(),
+                true,
+            ),
         }
     };
     let auto = |side: fn(&gsi::League) -> &gsi::LeagueTeam, fallback: &str| {
@@ -534,37 +490,40 @@ async fn control(State(app): State<Arc<App>>) -> Markup {
         if name.is_empty() {
             fallback.to_string()
         } else {
-            format!("{name} (from match data)")
+            format!("{name} ({})", l.t("from match data", "pelistä"))
         }
     };
     html! {
         (maud::DOCTYPE)
-        html lang="en" {
+        html lang=(l.code()) {
             head {
                 meta charset="utf-8";
                 script src="/static/control.js" defer {}
-                title { "servujatkot" }
+                meta name="viewport" content="width=device-width, initial-scale=1";
+                title { "Servujatkot · " (l.t("Control","Ohjaamo")) }
+
                 link rel="stylesheet" href="/static/overlay.css";
+                link rel="stylesheet" href="/static/broadcast.css";
             }
             body.control {
-                h1 { "servujatkot" }
-                p.warn id="disconnected" hidden { "Control connection lost. Retrying…" }
+                (console::desk(&live.show,info))
+                p.warn id="disconnected" hidden { (l.t("Control connection lost. Retrying…","Yhteys katkesi. Yritetään uudelleen…")) }
                 section id="feed" {
-                    h2 { "Dota 2 feed" }
-                    @if live.stale() {p.warn {"Feed stale. Draft hidden until a new packet arrives."}}
+                    h2 { (l.t("Dota 2 feed","Dota 2 -syöte")) }
+                    @if live.stale() {p.warn {(l.t("Feed stale. Draft hidden until a new packet arrives.","Yhteys peliin katkesi. Valinnat palaavat seuraavan paketin saapuessa."))}}
                     dl {
-                        dt { "Last packet" } dd { (fmt_age(age)) }
-                        dt { "Packets" } dd { (live.packets) }
+                        dt { (l.t("Last packet","Viimeisin paketti")) } dd { (fmt_age(age,l)) }
+                        dt { (l.t("Packets","Paketteja")) } dd { (live.packets) }
                         @if live.rejected > 0 {
-                            dt { "Rejected (bad token)" } dd.warn { (live.rejected) }
+                            dt { (l.t("Rejected (bad token)","Hylätty (väärä tunnus)")) } dd.warn { (live.rejected) }
                         }
-                        dt { "Game state" } dd { code { (state) } }
-                        dt { "Draft data" } dd { @if has_draft { "yes" } @else { "no" } }
+                        dt { (l.t("Game state","Pelin tila")) } dd { code { (state) } }
+                        dt { (l.t("Draft data","Valintatiedot")) } dd { @if has_draft { (l.t("yes","kyllä")) } @else { (l.t("no","ei")) } }
                     }
                 }
                 section {
-                    h2 { "Teams" }
-                    p { "Leave a name empty to use the one from the match data." }
+                    h2 { (l.t("Teams","Joukkueet")) }
+                    p { (l.t("Leave a name empty to use the one from the match data.","Jätä nimi tyhjäksi, jos haluat käyttää pelin antamaa nimeä.")) }
                     form method="post" action="/control/teams" {
                         label { "Radiant " input name="radiant"
                             value=(live.radiant_name.as_deref().unwrap_or(""))
@@ -572,19 +531,17 @@ async fn control(State(app): State<Arc<App>>) -> Markup {
                         label { "Dire " input name="dire"
                             value=(live.dire_name.as_deref().unwrap_or(""))
                             placeholder=(auto(|l| &l.dire, "Dire")); }
-                        button { "Save" }
+                        button { (l.t("Save","Tallenna")) }
                     }
                 }
-                (live.corrections.form())
-                form method="post" action="/control/reset" {button { "Reset match" }}
+                (live.corrections.form(l))
+                form method="post" action="/control/reset" {button { (l.t("Reset match","Nollaa ottelu")) }}
                 section id="players" {
-                    h2 { "Players" }
+                    h2 { (l.t("Players","Pelaajat")) }
                     @match &roster {
-                        None => p { "None yet: they appear once you spectate a game." }
+                        None => p { (l.t("None yet: they appear once you spectate a game.","Pelaajat näkyvät, kun seuraat ottelua.")) }
                         Some(r) => {
-                            p { "The overlay guesses who plays each pick from these players' public history on OpenDota. "
-                                "A player with no public data can turn on "
-                                em { "Expose Public Match Data" } " in Dota's settings; it applies to games played after that." }
+                            p { (l.t("Guesses use public OpenDota history. Enable Expose Public Match Data in Dota for future matches.","Arviot perustuvat OpenDotan julkiseen pelihistoriaan. Salli ottelutietojen jakaminen Dotan asetuksissa tulevia pelejä varten.")) }
                             div.players {
                                 @for (side, team) in [("Radiant", &r.radiant), ("Dire", &r.dire)] {
                                     div {
@@ -606,26 +563,18 @@ async fn control(State(app): State<Arc<App>>) -> Markup {
                     }
                 }
                 section {
-                    h2 { "Overlays" }
-                    p { "Add as OBS browser sources at 1920×1080." }
-                    ul {
-                        li { a href="/dota/draft" { "/dota/draft" } " — draft bar over gameplay" }
-                        li { a href="/dota/draft/full" { "/dota/draft/full" } " — fullscreen draft scene (add " code { "?still=1" } " for still hero art on slow machines)" }
-                        li { "Sample data, for layout: "
-                            a href="/dota/draft/demo" { "bar" } ", "
-                            a href="/dota/draft/full/demo" { "fullscreen" } }
-                        li { a href="/api/dota/state" { "/api/dota/state" } " — last GSI payload without auth" }
-                    }
+                    p { (l.t("Append ?still=1 to the full draft or program URL for still images.","Lisää valintanäkymän tai lähetyksen osoitteen loppuun ?still=1, jos haluat käyttää still-kuvia.")) }
+                    a href="/api/dota/state" {(l.t("Latest GSI packet without credentials","Viimeisin GSI-paketti ilman tunnuksia"))}
                 }
             }
         }
     }
 }
 
-fn fmt_age(age: Option<Duration>) -> String {
+fn fmt_age(age: Option<Duration>, l: Lang) -> String {
     match age {
-        None => "never: run `servujatkot dota install`, add -gamestateintegration to Dota's launch options, restart Dota, and spectate a game".into(),
-        Some(a) => format!("{:.1} s ago", a.as_secs_f32()),
+        None => l.t("No packets yet. Run `servujatkot dota install`, add -gamestateintegration to Dota's launch options, restart Dota, and spectate a game.","Ei paketteja. Aja servujatkot dota install, lisää käynnistysvalinta -gamestateintegration, käynnistä Dota uudelleen ja seuraa peliä.").into(),
+        Some(a) => format!("{:.1} {}", a.as_secs_f32(),l.t("s ago","s sitten")),
     }
 }
 
@@ -637,6 +586,14 @@ mod tests {
     use http_body_util::BodyExt;
     use tower::ServiceExt;
 
+    async fn bar_html(app: &Arc<App>) -> String {
+        send(
+            app,
+            Request::get("/dota/draft").body(Body::empty()).unwrap(),
+        )
+        .await
+        .1
+    }
     async fn send(app: &Arc<App>, req: Request<Body>) -> (StatusCode, String) {
         let res = router(app.clone(), None).oneshot(req).await.unwrap();
         let status = res.status();
@@ -745,7 +702,15 @@ mod tests {
                 401
             );
         }
-        for url in ["/control/teams", "/control/reset", "/control/draft"] {
+        for url in [
+            "/control/teams",
+            "/control/reset",
+            "/control/draft",
+            "/control/style",
+            "/control/scene",
+            "/control/series",
+            "/control/pause",
+        ] {
             let req = Request::post(url).body(Body::empty()).unwrap();
             assert_eq!(routes.clone().oneshot(req).await.unwrap().status(), 401);
         }
@@ -810,7 +775,7 @@ mod tests {
         );
         assert_eq!(send(&app, edit("radiant_pick_0=UnknownHero")).await.0, 400);
         send(&app, post_gsi(SAMPLE_DRAFT)).await;
-        let html = render_draft(&app, View::Bar).await.into_string();
+        let html = bar_html(&app).await;
         assert!(html.contains("Axe") && html.contains("Carry"));
         assert!(!html.contains("Earthshaker"));
         assert_eq!(html.matches("slot ban filled").count(), 9);
@@ -822,12 +787,7 @@ mod tests {
         );
         drop(live);
         app.live.write().await.received = Some(Instant::now() - STALE);
-        assert!(
-            render_draft(&app, View::Bar)
-                .await
-                .into_string()
-                .contains("draft idle")
-        );
+        assert!(bar_html(&app).await.contains("draft idle"));
         send(
             &app,
             Request::post("/control/reset").body(Body::empty()).unwrap(),
@@ -835,11 +795,81 @@ mod tests {
         .await;
         assert!(app.live.read().await.payload.is_none());
         send(&app, post_gsi(SAMPLE_DRAFT)).await;
+        assert!(bar_html(&app).await.contains("Earthshaker"));
+    }
+
+    fn form(url: &str, data: &'static str) -> Request<Body> {
+        Request::post(url)
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(Body::from(data))
+            .unwrap()
+    }
+    async fn page(app: &Arc<App>, url: &str) -> String {
+        let (status, html) = send(app, Request::get(url).body(Body::empty()).unwrap()).await;
+        assert_eq!(status, 200);
+        html
+    }
+
+    #[tokio::test]
+    async fn program_is_localized_and_reset_preserves_style() {
+        let app = App::new(None, None, None);
+        send(&app, form("/control/style", "theme=nordic-beer&lang=fi")).await;
+        send(
+            &app,
+            form("/control/pause", "note=Sauna+on+valmis&minutes=5"),
+        )
+        .await;
+        let intro = page(&app, "/dota/program").await;
         assert!(
-            render_draft(&app, View::Bar)
+            intro.contains("Kohta alkaa")
+                && intro.contains("Sauna on valmis")
+                && intro.contains("countdown")
+        );
+        send(&app, form("/control/scene", "scene=full")).await;
+        send(&app, post_gsi(SAMPLE_DRAFT)).await;
+        let full = page(&app, "/dota/program").await;
+        assert!(full.contains("Paras kolmesta") && full.contains("Valinta 4 / 10"));
+        assert!(full.contains("Bännit") && full.contains("Lisäaika"));
+        let pinned = page(&app, "/dota/draft/full?theme=classic&lang=en&still=1").await;
+        assert!(pinned.contains("Best of 3"));
+        assert!(pinned.contains("view=full&amp;still=1&amp;theme=classic&amp;lang=en"));
+        send(&app, form("/control/reset", "")).await;
+        let reset = page(&app, "/dota/program").await;
+        assert!(reset.contains("Kohta alkaa") && reset.contains("nordic-beer"));
+        assert!(!reset.contains("Sauna on valmis"));
+    }
+
+    #[tokio::test]
+    async fn lan_players_scores_and_winner_need_no_league() {
+        let app = App::new(None, None, None);
+        send(
+            &app,
+            post_gsi(r#"{"player":{"team2":{"player0":{"name":"Nakki"}}}}"#),
+        )
+        .await;
+        assert!(page(&app, "/dota/spotlight").await.contains("Nakki"));
+        assert!(page(&app, "/dota/victory").await.contains("Result pending"));
+        send(&app, post_gsi(r#"{"map":{"win_team":"dire"}}"#)).await;
+        assert!(page(&app, "/dota/victory").await.contains("<h1>Dire</h1>"));
+        assert_eq!(
+            send(&app, form("/control/series", "best_of=4")).await.0,
+            400
+        );
+        assert_eq!(
+            send(&app, form("/control/scene", "scene=spotlight&player=10"))
                 .await
-                .into_string()
-                .contains("Earthshaker")
+                .0,
+            400
+        );
+        send(&app,form("/control/series","event=Sauna&radiant_wins=2&dire_wins=1&best_of=3&winner=radiant&dire_players=Olvi%2CKarhu")).await;
+        send(&app, form("/control/scene", "scene=spotlight&player=6")).await;
+        let card = page(&app, "/dota/program").await;
+        assert!(card.contains("Karhu") && card.contains("No public stats"));
+        let winner = page(&app, "/dota/victory").await;
+        assert!(
+            winner.contains("<h1>Radiant</h1>")
+                && winner.contains("<b>2</b>")
+                && winner.contains("Best of 3")
         );
     }
 }

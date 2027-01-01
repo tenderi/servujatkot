@@ -1,3 +1,4 @@
+pub mod broadcast;
 pub mod cfg;
 pub mod gsi;
 pub mod heroes;

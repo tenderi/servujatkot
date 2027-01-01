@@ -46,6 +46,7 @@ if (root && root.dataset.events) {
     clearTimeout(disconnected);
     disconnected = undefined;
     apply(root, event.data);
+    document.documentElement.lang = root.firstElementChild.lang;
     root.hidden = false;
   };
 }

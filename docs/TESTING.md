@@ -8,6 +8,11 @@ isolated loopback processes, disables player lookups and saves 1920×1080
 screenshots in `target/`. Set `SHOW_ART=1` to allow external assets and
 `WAIT_FOR_STALE=1` to wait for the real feed timeout and recovery.
 
+The browser test switches to Finnish and Nordic Beer, sets manual series
+data, switches the live program, restores English and Classic, clears the
+graphics and checks all eight fixed previews. With `SHOW_ART=1`, inspect
+`target/fi-*.png` for clipped labels and obscured draft slots.
+
 ## Without Dota
 
 Run the [CI checks](../AGENTS.md#verification-and-releases), then start a
@@ -21,7 +26,7 @@ Check the [bar](http://127.0.0.1:3000/dota/draft/demo),
 [fullscreen scene](http://127.0.0.1:3000/dota/draft/full/demo) and
 [still version](http://127.0.0.1:3000/dota/draft/full/demo?still=1) at
 1920×1080. The demos use bundled picks, bans and player histories. Hero
-art missing from cache and the fullscreen font load over the network. Change a team name on
+art missing from cache loads over the network. Fonts and theme art are local. Change a team name on
 [/control](http://127.0.0.1:3000/control) and reload a demo to see it.
 
 For a live update, open the [bar](http://127.0.0.1:3000/dota/draft) and
