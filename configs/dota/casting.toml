@@ -1,5 +1,8 @@
 # Source for the Dota 2 casting/observing configs.
 #
+# This file is effectively a script: its values, binds and [extra] lines can run
+# any Dota console command. Read a copy from someone else before installing it.
+#
 # `servujatkot dota cfg` renders this into:
 #   servujatkot_cast.cfg  - observing/casting values (exec it before going live)
 #   servujatkot_play.cfg  - your playing values for the same settings (exec it to go back)
