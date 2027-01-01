@@ -57,6 +57,8 @@ updates. Use `SHOW_ART=1` for visual checks. After runtime or embedded asset cha
 `cargo build --release` and remind the user to restart the server from
 `target/release/servujatkot`.
 
-Renovate is configured to automerge passing dependency PRs including majors
-and maintain the lockfile on Mondays. Merging to main runs CI. See
-[Releases](README.md#releases) for artifact builds and tag publishing.
+Renovate automerges passing dependency PRs a week after their release
+(security fixes at once). Major updates wait for the maintainer. Actions are
+pinned by commit SHA, and release builds use no build cache. Merging to main
+runs CI. See [Releases](README.md#releases) for artifact builds and tag
+publishing.
