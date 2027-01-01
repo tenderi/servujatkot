@@ -150,7 +150,9 @@ servujatkot dota cache-heroes --video  # also fetch animations (hundreds of MB)
 Use `--hero earthshaker` to try one hero, or repeat the flag to select several.
 Reruns skip existing files unless you pass `--refresh`. Use `?still=1` offline
 if you downloaded only images. Missing files redirect to Valve's CDN. The
-lake, beer mascots and Barlow Condensed fonts are embedded in the binary.
+field illustration, beer emblem and Barlow Condensed fonts are embedded in the binary.
+The Nordic Beer landscape is an original print-style illustration based on
+[Einon Pirtti’s venue photos](https://www.einonpirtti.fi/juhlatilat/).
 See the [font license](static/fonts/OFL.txt).
 
 Assets and OpenDota responses use `$XDG_CACHE_HOME/servujatkot` (default

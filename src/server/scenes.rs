@@ -111,20 +111,20 @@ pub(super) fn routes() -> Router<Arc<App>> {
             get(|| static_file("text/css", include_str!("../../static/broadcast.css"))),
         )
         .route(
-            "/static/cheers.webp",
+            "/static/kippis.svg",
             get(|| async {
                 (
-                    [(header::CONTENT_TYPE, "image/webp")],
-                    include_bytes!("../../static/cheers.webp").as_slice(),
+                    [(header::CONTENT_TYPE, "image/svg+xml")],
+                    include_bytes!("../../static/kippis.svg").as_slice(),
                 )
             }),
         )
         .route(
-            "/static/lake.webp",
+            "/static/einonpirtti.webp",
             get(|| async {
                 (
                     [(header::CONTENT_TYPE, "image/webp")],
-                    include_bytes!("../../static/lake.webp").as_slice(),
+                    include_bytes!("../../static/einonpirtti.webp").as_slice(),
                 )
             }),
         )

@@ -3,9 +3,9 @@
 @font-face { font-family: "Barlow Condensed"; font-weight: 900; src: url(/static/barlow-900.woff2) format("woff2"); }
 :root {
   --type: "Barlow Condensed", sans-serif;
-  --lake: url(/static/lake.webp) center / cover;
-  --toast: url(/static/cheers.webp) center / contain no-repeat;
-  --navy: #092743; --foam: #fff3d4; --lager: #ffba26; --ice: #97e3ea;
+  --fields: url(/static/einonpirtti.webp) center bottom / 100% 100% no-repeat;
+  --toast: url(/static/kippis.svg) center / contain no-repeat;
+  --dark: #092743; --foam: #fff3d4; --lager: #ffba26; --ice: #97e3ea;
 }
 .broadcast { position: absolute; inset: 0; font-family: var(--type); }
 .broadcast * { min-width: 0; }
@@ -26,14 +26,30 @@
 .broadcast .timer { font-size: 156px; }
 
 
-/* Scene posters. The bottom third stays clear for the sauna and lake. */
+/* Scene posters */
 .poster {
   --fg: #fafafa; --accent: #44f7bd; --paper: #102037; --rim: #38536a;
   color: var(--fg); position: absolute; inset: 0; width: 1920px; height: 1080px;
   overflow: hidden; background: radial-gradient(ellipse at 18% 110%,#124c49,transparent 58%),
     radial-gradient(ellipse at 94% 130%, #6d2839, transparent 56%),#080f1c;
 }
-.nordic-beer .poster { --fg: var(--navy); --accent: var(--lager); --paper: var(--foam); --rim: var(--navy); background: var(--lake); }
+/* The tower and field need more height on the opener than under the draft. */
+.nordic-beer {
+  --dark: #203625; --foam: #feedcc; --lager: #f0ad26;
+  --brick: #982f20; --pine: #355942;
+}
+.nordic-beer .poster, .nordic-beer .full {
+  --fg: var(--dark); --accent: var(--lager); --paper: var(--foam); --rim: var(--dark);
+  background: var(--paper); isolation: isolate;
+}
+.nordic-beer .poster::before, .nordic-beer .backdrop {
+  content: ""; position: absolute; inset: auto 0 -60px; height: 500px; z-index: -1;
+  background: var(--fields);
+}
+.nordic-beer .starting::before, .nordic-beer .break::before { height: 620px; bottom: -32px; }
+.nordic-beer .intro::before, .nordic-beer .spotlight::before { bottom: -116px; }
+.nordic-beer .backdrop { height: 424px; bottom: -96px; }
+
 .poster * { box-sizing: border-box; }
 .poster h1, .poster h2, .poster p { margin: 0; }
 .poster h1, .poster h2, .poster b, .poster strong { font-weight: 900; }
@@ -47,6 +63,7 @@
   align-items: center; border-bottom: 3px solid; text-transform: uppercase;
   letter-spacing: .15em; font-size: 28px; line-height: 1.1;
 }
+.nordic-beer .mast, .nordic-beer .event { border-bottom: 7px double; }
 .mast b:first-child, .nordic-beer .event::before { font: italic 900 39px var(--type); letter-spacing: -.02em; }
 .mast b:last-child { text-align: right; }
 .mast span { text-align: center; }
@@ -54,7 +71,7 @@
 .nordic-beer .crest { background: var(--toast); }
 .poster .ribbon, .poster .format, .duel span, .poster .bio strong {
   display: inline-block; font-size: 30px; text-transform: uppercase; letter-spacing: .14em;
-  color: var(--navy); background: var(--accent); padding: 6px 24px; border: 3px solid var(--rim); border-radius: 40px;
+  color: var(--dark); background: var(--accent); padding: 6px 24px; border: 3px solid var(--rim); border-radius: 40px;
 }
 .poster .pause {
   position: absolute; left: 140px; top: 150px; right: 100px;
@@ -65,7 +82,7 @@
 .pause h1:lang(en) { font-size: 134px; }
 .pause p { font: 700 40px/1.2 var(--type); max-width: 900px; overflow-wrap: anywhere; }
 .pause .countdown {
-  background: var(--navy); color: var(--foam); font-size: 92px; font-variant-numeric: tabular-nums;
+  background: var(--dark); color: var(--foam); font-size: 92px; font-variant-numeric: tabular-nums;
   display: inline-block; line-height: 1; padding: 6px 40px 18px; border-radius: 24px; margin-top: 32px;
 }
 @keyframes cheers { 0%,80%,100% { transform: rotate(-6deg); } 89% { transform: rotate(3deg) translateY(-14px); } }
@@ -77,9 +94,13 @@
   border-radius: 28px; padding: 20px 34px 32px;
 }
 .lineup { height: 558px; }
-.lineup h2 { margin: -20px -34px 12px; padding: 8px 34px 14px; color: var(--navy); background: var(--accent); border-radius: 22px 22px 0 0; border-bottom: 4px solid var(--rim); }
+.lineup h2 { margin: -20px -34px 12px; padding: 8px 34px 14px; color: var(--dark); background: var(--accent); border-radius: 22px 22px 0 0; border-bottom: 4px solid var(--rim); }
 .lineup.right h2 { background: #ff8366; }
-.nordic-beer .lineup.left h2 { background: var(--ice); }
+/* Printed team sheets with the two sides in pine and barn red. */
+.nordic-beer .versus-board { margin-top: 52px; }
+.nordic-beer .lineup, .nordic-beer .bio { border-radius: 2px; box-shadow: none; }
+.nordic-beer .lineup h2 { border-radius: 0; color: var(--paper); background: var(--pine); }
+.nordic-beer .lineup.right h2 { background: var(--brick); }
 .lineup div { display: flex; gap: 28px; align-items: center; font-size: 46px; height: 80px; }
 .lineup div + div { border-top: 2px solid color-mix(in srgb, currentColor 22%, transparent); }
 .lineup small { font-size: 25px; opacity: .7; }
@@ -99,7 +120,7 @@
   color: var(--fg); background: var(--paper); box-shadow: 0 9px var(--rim); text-transform: uppercase;
 }
 .scoreline span { font-size: 68px; font-weight: 900; }
-.scoreline b { background: var(--accent); color: var(--navy); border-radius: 16px; font-size: 120px; line-height: 1.12; }
+.scoreline b { background: var(--accent); color: var(--dark); border-radius: 16px; font-size: 120px; line-height: 1.12; }
 .scoreline i { font: 900 70px var(--type); }
 .poster .format { margin-top: 30px; }
 .player-sheet { display: grid; grid-template-columns: 860px 1fr; align-items: center; margin: 64px 128px; }
@@ -115,18 +136,48 @@
 .portrait, .player-sheet .crest { height: 815px; position: relative; }
 .portrait::before { content: ""; position: absolute; inset: 10%; background: var(--accent); border-radius: 50%; border: 5px solid var(--rim); }
 .portrait img { position: relative; width: 100%; height: 100%; object-fit: contain; }
-.nordic-beer .bio::after { content: ""; position: absolute; width: 182px; height: 182px; right: -80px; bottom: -62px; background: var(--toast); transform: rotate(12deg); }
-.bio { position: relative; }
+
+/* Keep the optional countdown beside the title, clear of the field. */
+.nordic-beer .pause {
+  inset: 100px 100px auto; height: 420px; justify-content: center;
+  grid-template-columns: 430px minmax(0, max-content); gap: 60px;
+}
+.nordic-beer .pause .crest { height: 310px; animation: none; transform: none; }
+.nordic-beer .pause > div + div {
+  display: grid; grid-template-columns: auto auto; align-items: center; column-gap: 48px;
+}
+.nordic-beer .ribbon, .nordic-beer .format, .nordic-beer .duel span, .nordic-beer .bio strong {
+  background: transparent; padding: 0; border: 0; color: var(--brick); letter-spacing: .16em;
+}
+.nordic-beer .pause .ribbon, .nordic-beer .pause p { grid-column: 1 / -1; max-width: 1160px; }
+.nordic-beer .pause h1 { margin: 0 0 15px; }
+.nordic-beer .countdown {
+  grid-area: 2 / 2; justify-self: start; border-radius: 0; margin: 0; padding: 6px 26px 15px;
+}
+.nordic-beer .result .crest { height: 170px; margin: 16px 0 0; }
+.nordic-beer .result h1 { font-size: 112px; margin: 0 auto 15px; }
+.nordic-beer .scoreboard-inner .crest { height: 290px; margin: 36px 0 18px; }
+.nordic-beer .scoreline {
+  border: solid var(--dark); border-width: 4px 0; padding: 12px 36px;
+  border-radius: 0; box-shadow: none;
+}
+.nordic-beer .scoreline b { border-radius: 0; }
+.nordic-beer .format { margin-top: 14px; }
+.nordic-beer .player-sheet { margin: 20px 128px; }
+.nordic-beer .player-sheet .crest, .nordic-beer .portrait { height: 640px; }
+.nordic-beer .player-sheet .crest { background-size: 66% auto; }
+.nordic-beer .bio { padding: 32px; }
+.nordic-beer .bio strong { display: block; }
 
 /* Nordic Beer draft. Use the same DOM and keep existing videos mounted. */
 .nordic-beer .full {
-  --ink: var(--navy); --dim: #254260; --line: var(--navy); --rad: #00707a; --dire: #bf3613;
+  --ink: var(--dark); --dim: var(--pine); --line: var(--dark); --rad: var(--pine); --dire: var(--brick);
   --rad-glow: transparent; --dire-glow: transparent;
-  grid-template-rows: 104px 1fr; padding: 0 60px 110px;
+  grid-template-rows: 104px 1fr; padding: 0 60px 255px;
 }
-.nordic-beer .backdrop { background: var(--lake); }
+
 .nordic-beer .backdrop::before, .nordic-beer .backdrop::after, .nordic-beer .phase-word { display: none; }
-.nordic-beer .event { margin: 0 14px; color: var(--navy); }
+.nordic-beer .event { margin: 0 14px; color: var(--dark); }
 .nordic-beer .event::before { content: "SERVUJATKOT"; }
 .nordic-beer .event-name { text-align: center; opacity: 1; }
 .nordic-beer .series { grid-column: 3; text-align: right; transform: none; border: 0; font-size: 26px; }
@@ -135,22 +186,22 @@
 .nordic-beer .team-head { gap: 12px; }
 .nordic-beer .full:not(.idle) .side:not(.active) .team-name { opacity: 1; }
 .nordic-beer .tag { color: white; font-size: 25px; border-radius: 6px; transform: none; }
-.nordic-beer .active .tag { background: var(--navy); color: var(--lager); }
+.nordic-beer .active .tag { background: var(--dark); color: var(--lager); }
 .nordic-beer .cards, .nordic-beer .ban-row { gap: 9px; }
-.nordic-beer .side { --tint: #99dadb; }
-.nordic-beer .side.dire { --tint: #ff9977; }
+.nordic-beer .side { --tint: #abc1a2; }
+.nordic-beer .side.dire { --tint: #eaa38a; }
 .nordic-beer .card, .nordic-beer .full .ban {
-  --skew: 0deg; border: 4px solid var(--navy); border-radius: 17px;
-  background: #f7ebd1; box-shadow: 0 6px var(--navy);
+  --skew: 0deg; border: 4px solid var(--dark); border-radius: 4px;
+  background: #f7ebd1; box-shadow: 0 3px var(--dark);
 }
-.nordic-beer .card { height: 466px; width: 130px; }
+.nordic-beer .card { height: 386px; width: 130px; }
 .nordic-beer .card.filled { background: var(--tint); }
-.nordic-beer .card.empty { background: linear-gradient(172deg, #fff4d9, #ecdab7); }
-.nordic-beer .slot-no { color: #0927432e; font-size: 95px; }
+.nordic-beer .card.empty { background: #f5e4bd; }
+.nordic-beer .slot-no { color: #20362540; font-size: 95px; }
 .nordic-beer .card.next, .nordic-beer .ban.next { background: var(--lager); animation: fizz 1.4s ease-in-out infinite; }
-@keyframes fizz { 50% { box-shadow: 0 6px var(--navy), inset 0 0 0 6px var(--foam); } }
-.nordic-beer .card.next .slot-no { color: var(--navy); opacity: 1; }
-.nordic-beer .played-by { color: var(--foam); left: 0; right: 0; top: 0; background: var(--navy); border: 0; padding: 9px 2px; }
+@keyframes fizz { 50% { box-shadow: 0 6px var(--dark), inset 0 0 0 6px var(--foam); } }
+.nordic-beer .card.next .slot-no { color: var(--dark); opacity: 1; }
+.nordic-beer .played-by { color: var(--foam); left: 0; right: 0; top: 0; background: var(--dark); border: 0; padding: 9px 2px; }
 .nordic-beer .by-name { font-size: 19px; }
 .nordic-beer .by-hint { color: var(--lager); }
 .nordic-beer .by-stat { color: white; }
@@ -158,36 +209,36 @@
 .nordic-beer .full .ban { border-radius: 10px; width: 74px; height: 43px; border-width: 3px; box-shadow: none; }
 .nordic-beer .ban-row { margin-top: 13px; }
 .nordic-beer .ban-label, .nordic-beer .side .reserve, .nordic-beer .step {
-  border-radius: 8px; padding: 9px 15px; background: var(--navy); color: var(--foam); letter-spacing: .1em;
+  border-radius: 8px; padding: 9px 15px; background: var(--dark); color: var(--foam); letter-spacing: .1em;
 }
 .nordic-beer .side .reserve { width: fit-content; }
 .nordic-beer .team .reserve { color: var(--lager); }
 .nordic-beer .reserve b, .nordic-beer .side.active .reserve b { color: var(--lager); }
-.nordic-beer .pip { width: 15px; height: 23px; border: 3px solid var(--navy); border-radius: 4px 4px 7px 7px; transform: none; }
+.nordic-beer .pip { width: 15px; height: 23px; border: 3px solid var(--dark); border-radius: 4px 4px 7px 7px; transform: none; }
 .nordic-beer .pip.won { background: linear-gradient(white 22%,var(--lager) 22%); box-shadow: none; }
-.nordic-beer .center::before { content: ""; width: 300px; height: 278px; background: var(--toast); }
+.nordic-beer .center::before { content: ""; width: 300px; height: 205px; background: var(--toast); }
 .nordic-beer .center { gap: 6px; }
 .nordic-beer .on-clock { background: var(--foam); padding: 10px 24px; max-width: 264px; border-radius: 12px; }
 .nordic-beer .who { max-width: 264px; }
 .nordic-beer .what, .nordic-beer .what:lang(fi) { font-size: 54px; letter-spacing: .08em; padding: 0; }
 .nordic-beer .timer, .nordic-beer .versus {
-  color: var(--foam); background: var(--navy); border-radius: 18px; font-size: 132px; padding: 0 18px 14px;
+  color: var(--foam); background: var(--dark); border-radius: 18px; font-size: 132px; padding: 0 18px 14px;
   -webkit-text-stroke: 0; text-shadow: none;
 }
-.nordic-beer .full.urgent .timer { background: var(--lager); color: var(--navy); }
+.nordic-beer .full.urgent .timer { background: var(--lager); color: var(--dark); }
 .nordic-beer .step { font-size: 22px; color: var(--lager); }
 .nordic-beer .draft {
-  --radiant: #6de8ec; --dire: #ff9477; color: var(--foam); background: #092743f7;
+  --radiant: #b7ecbb; --dire: #ffa289; color: var(--foam); background: #192e21fa;
   border-top: 6px solid var(--lager); padding-top: 10px;
 }
 .nordic-beer .clock::before { content: ""; width: 116px; height: 100px; background: var(--toast); }
 .nordic-beer .time { color: var(--lager); font-size: 66px; line-height: 1; }
 .nordic-beer .phase { font-weight: 900; }
 .nordic-beer .slot { border: 1px solid #fff3d450; box-sizing: border-box; }
-.foam { position: absolute; inset: 100px 0 0; overflow: hidden; pointer-events: none; }
+.foam { position: absolute; z-index: -1; inset: 100px 0 0; overflow: hidden; pointer-events: none; }
 .foam i {
   position: absolute; left: var(--x); bottom: 0; width: var(--size); height: var(--size);
-  border-radius: 50%; border: 3px solid var(--navy); background: var(--lager);
+  border-radius: 50%; border: 3px solid var(--dark); background: var(--lager);
   box-shadow: inset 4px 5px var(--foam); animation: bubbles 4.3s linear var(--delay) infinite;
 }
 @keyframes bubbles {
@@ -216,7 +267,7 @@ body.control button, body.control select, body.control input {
 }
 body.control button { background: #244b6b; font-weight: bold; }
 body.control button:hover { background: #396689; }
-body.control .desk-head button, body.control button[aria-pressed=true] { background: var(--lager); color: var(--navy); border-color: var(--lager); }
+body.control .desk-head button, body.control button[aria-pressed=true] { background: var(--lager); color: var(--dark); border-color: var(--lager); }
 .control #air { color: var(--lager); margin-left: 18px; font-weight: bold; }
 .control .program { display: inline-block; font: bold 16px monospace; margin-bottom: 18px; }
 .control .switcher label { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }

@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-18 0 396 260">
+  <title>Kippis!</title>
+  <defs>
+    <g id="stein" stroke="#203625" stroke-width="9" stroke-linejoin="round" fill="#ffefcf">
+      <path d="M37 53H7Q-12 53-12 73V115Q-12 145 38 151L40 126Q10 122 10 108V76H37Z"/>
+      <path d="M28 34H145L139 170H32Z"/>
+      <path d="M41 49H132L128 153H44Z" fill="#eba41c" stroke="none"/>
+      <path d="M28 55C4 48 10 12 41 16C50-7 78-7 88 8C103-1 122 5 124 20C160 12 167 57 142 60H73V78C73 93 51 93 51 78V55Z"/>
+      <path d="M33 170H138L143 183H28Z"/>
+    </g>
+  </defs>
+  <g stroke="#ffefcf" stroke-width="4" fill="#203625">
+    <path d="M173 38L169 2H191L187 38ZM148 44L119 20L136 7L158 39ZM212 44L241 20L224 7L202 39Z"/>
+  </g>
+  <g transform="translate(40 43) rotate(15)">
+    <use href="#stein"/>
+    <path fill="#203625" d="M78 90H96V108H114V126H96V144H78V126H60V108H78Z"/>
+  </g>
+  <g transform="translate(320 43) scale(-1 1) rotate(15)">
+    <use href="#stein"/>
+    <g fill="#203625">
+      <circle cx="87" cy="96" r="10"/><circle cx="87" cy="138" r="10"/>
+      <circle cx="66" cy="117" r="10"/><circle cx="108" cy="117" r="10"/>
+    </g>
+  </g>
+</svg>
